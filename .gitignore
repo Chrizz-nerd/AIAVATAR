@@ -1,0 +1,15 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Local backups and developer settings
+*-backup-*.p
+*.bak
+.vscode/
+.idea/
+Thumbs.db
