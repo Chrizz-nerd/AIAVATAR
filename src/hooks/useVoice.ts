@@ -1,8 +1,6 @@
 import { useState, useEffect, useRef } from "react";
-import { Teacher, VisemeType } from "../types";
-import { orchestrator } from "../lib/RealtimeOrchestrator";
+import { Teacher } from "../types";
 import { streamingAudioPlayer } from "../lib/StreamingAudioPlayer";
-
 
 export type Bookmark = { chunk: number; offset: number; browserPart: number };
 type Clip = { audio: string; marks?: { start: number; text: string }[] };
@@ -23,38 +21,15 @@ function voiceChunks(text: string) {
 
 export default function useVoice() {
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const [currentViseme, setCurrentViseme] = useState<VisemeType>("resting");
-  const [volumeLevel, setVolumeLevel] = useState<number>(0);
-  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
-  const [currentWord, setCurrentWord] = useState<string>("");
-  const [elevenLabsError, setElevenLabsError] = useState<string | null>(null);
+  const [speechError, setSpeechError] = useState<string | null>(null);
 
-  const currentWordRef = useRef<string>("");
-  const playbackSpeedRef = useRef<number>(playbackSpeed);
   const activePlaybackIdRef = useRef<number>(0);
   const activeFetchesRef = useRef<Map<string, Promise<Clip>>>(new Map());
 
   // Streaming prefetch cache
   const audioCacheRef = useRef<Map<string, Clip>>(new Map());
 
-  // Sync playback speed to Ref for real-time timer retrieval
-  useEffect(() => {
-    playbackSpeedRef.current = playbackSpeed;
-  }, [playbackSpeed]);
-
-  useEffect(() => {
-    // Bind central orchestrator interruption to stop playback cleanly
-    const handleInterrupt = () => {
-      stopSpeechInternal();
-    };
-
-    orchestrator.on("interruption", handleInterrupt);
-
-    return () => {
-      stopSpeechInternal();
-      orchestrator.off("interruption", handleInterrupt);
-    };
-  }, []);
+  useEffect(() => () => stopSpeechInternal(), []);
 
   const chunkIndex = useRef(0);
   const browserPart = useRef(0);
@@ -75,7 +50,7 @@ export default function useVoice() {
   };
   const resumeSpeech = () => {
     paused.current = false;
-    setElevenLabsError(null);
+    setSpeechError(null);
     streamingAudioPlayer.resume();
     window.speechSynthesis?.resume();
     setIsSpeaking(true);
@@ -87,11 +62,10 @@ export default function useVoice() {
     deferred.current = null;
     paused.current = false;
     setActiveSentence("");
-    setElevenLabsError(null);
+    setSpeechError(null);
     activePlaybackIdRef.current++;
     // Stop precise audio source node playback
     streamingAudioPlayer.stop(clear);
-
 
 
     // Stop any active browser speechSynthesis fallback
@@ -105,19 +79,10 @@ export default function useVoice() {
     }
 
     setIsSpeaking(false);
-    setCurrentViseme("resting");
-    setVolumeLevel(0);
-    currentWordRef.current = "";
-    setCurrentWord("");
   };
 
   const stopSpeech = () => {
     stopSpeechInternal();
-    // Synchronize to Orchestrator central status monitor
-    orchestrator.setStatus({ isSpeaking: false });
-    orchestrator.emit("speech_end", undefined);
-    orchestrator.emit("speech_viseme", { viseme: "resting", volume: 0 });
-    orchestrator.interrupt();
   };
 
   /**
@@ -149,9 +114,9 @@ export default function useVoice() {
           throw new Error("NETWORK");
         }
 
-        const { chunks, elevenLabsFailed } = await response.json();
-        if (elevenLabsFailed) {
-          throw new Error("ELEVENLABS_FAILED");
+        const { chunks, speechFailed } = await response.json();
+        if (speechFailed) {
+          throw new Error("SPEECH_FAILED");
         }
 
         if (!chunks || chunks.length === 0 || !chunks[0].audio) {
@@ -186,12 +151,10 @@ export default function useVoice() {
     } catch { /* Playback retries and can use browser speech. */ }
   };
 
-  // High fidelity server TTS with low latency caching, volume analytical mapping and custom pacing.
   const speakServerTTS = async (
     text: string,
     teacher: Teacher,
     onComplete: () => void,
-    emotion?: string,
     nextParagraph?: string,
     from?: Bookmark,
     onProgress?: (fraction: number) => void
@@ -206,8 +169,6 @@ export default function useVoice() {
 
     if (sentences.length === 0) {
       setIsSpeaking(false);
-      orchestrator.setStatus({ isSpeaking: false });
-      orchestrator.emit("speech_end", undefined);
       onComplete();
       return;
     }
@@ -225,8 +186,6 @@ export default function useVoice() {
       if (sentenceIndex >= sentences.length) {
         setActiveSentence("");
         setIsSpeaking(false);
-        orchestrator.setStatus({ isSpeaking: false });
-        orchestrator.emit("speech_end", undefined);
         onComplete();
         return;
       }
@@ -249,10 +208,9 @@ export default function useVoice() {
         if (myPlaybackId !== activePlaybackIdRef.current) return;
         paused.current = true;
         setIsSpeaking(false);
-        orchestrator.setStatus({isSpeaking:false});
-        audioCacheRef.current.delete(clipKey(teacher.elevenLabsVoice, currentSentence));
+        audioCacheRef.current.delete(clipKey(teacher.id, currentSentence));
         deferred.current = playNextSentence;
-        setElevenLabsError("Audio stopped. Retry from this part of the lesson.");
+        setSpeechError("Audio stopped. Retry from this part of the lesson.");
       };
 
       const next = sentences[sentenceIndex + 1] || (nextParagraph && voiceChunks(stripMarkdown(nextParagraph).trim())[0]);
@@ -269,16 +227,15 @@ export default function useVoice() {
       };
 
       try {
-        const request = fetchTTS(currentSentence, teacher.elevenLabsVoice);
-        const upcoming = next ? fetchTTS(next, teacher.elevenLabsVoice).catch(() => null) : null;
+        const request = fetchTTS(currentSentence, teacher.id);
+        const upcoming = next ? fetchTTS(next, teacher.id).catch(() => null) : null;
         const clip = await request;
         if (myPlaybackId !== activePlaybackIdRef.current) return;
         if (paused.current) { deferred.current = playNextSentence; return; }
-        setElevenLabsError(null);
+        setSpeechError(null);
         const play = async () => {
           if (myPlaybackId !== activePlaybackIdRef.current) return;
           if (!paused.current) setIsSpeaking(true);
-          orchestrator.setStatus({isSpeaking: !paused.current});
           await streamingAudioPlayer.play(clip.audio, currentSentence, {...currentOptions, marks:clip.marks});
           const future = await upcoming;
           if (future && myPlaybackId === activePlaybackIdRef.current) {
@@ -296,9 +253,8 @@ export default function useVoice() {
           typeof window !== "undefined" &&
           "speechSynthesis" in window
         ) {
-          setElevenLabsError(null);
+          setSpeechError(null);
           setIsSpeaking(!paused.current);
-          orchestrator.setStatus({ isSpeaking: !paused.current });
 
           // Keep browser fallback utterances short, even when server audio is grouped.
           const parts = currentSentence.match(/.{1,150}(?:\s+|$)|\S+/g) || [currentSentence];
@@ -323,7 +279,7 @@ export default function useVoice() {
 
             if (preferredVoice) utterance.voice = preferredVoice;
             utterance.pitch = teacher.pitch || 1;
-            utterance.rate = Math.min(2, Math.max(0.5, (teacher.rate || 1) * playbackSpeedRef.current));
+            utterance.rate = Math.min(2, Math.max(0.5, teacher.rate || 1));
 
             let finished = false;
             const finishUtterance = () => {
@@ -378,15 +334,10 @@ export default function useVoice() {
 
   return {
     isSpeaking,
-    currentViseme,
-    volumeLevel,
     speakServerTTS,
     stopSpeech,
     preloadVoice,
-    currentWord,
-    playbackSpeed,
-    setPlaybackSpeed,
-    elevenLabsError,
+    speechError,
     bookmark, resumeAudio, pauseSpeech, resumeSpeech, activeSentence
   };
 }

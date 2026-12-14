@@ -7,32 +7,21 @@ import { alignBoard, normalizeExample, LessonSequence, type BoardCue } from "./l
 import React, { useState, useEffect, useRef } from "react";
 import { 
   Send, 
-  Volume2, 
-  VolumeX, 
   Play, 
   Square, 
   RefreshCw, 
   Compass, 
-  HelpCircle, 
   GraduationCap, 
-  BookOpen, 
-  ArrowRight,
   HelpCircle as QuestionIcon,
   Mic,
   MicOff,
   Award,
-  Sparkles,
-  Cpu,
-  Maximize2,
-  Minimize2,
   Download
 } from "lucide-react";
 import { TEACHERS, SUGGESTED_TOPICS } from "./data/teachers";
 import Avatar from "./components/Avatar";
 import useVoice from "./hooks/useVoice";
-import { FacialExpression, Teacher } from "./types";
-import { orchestrator } from "./lib/RealtimeOrchestrator";
-
+import { Teacher } from "./types";
 
 // --- REGEX SSE STREAMING PARSERS ---
 function highlightSpeech(text: string, sentence: string) {
@@ -50,11 +39,6 @@ function extractSpeech(jsonStr: string): string {
     return text;
   }
   return "";
-}
-
-function extractEmotion(jsonStr: string): string {
-  const match = jsonStr.match(/"(?:emotion|expression)"\s*:\s*"([^"]+)"/);
-  return match ? match[1] : "";
 }
 
 function extractBoardCode(jsonStr: string): string {
@@ -79,18 +63,6 @@ function extractBoardCode(jsonStr: string): string {
 
 function extractBoardNotes(jsonStr: string): string[] {
   const match = jsonStr.match(/"(?:boardNotes|teachingNotes)"\s*:\s*\[([^\]]*)(?:\]|$)/);
-  if (match) {
-    const rawItems = match[1];
-    const items = rawItems.split(/",\s*"/).map(item => {
-      return item.replace(/["'\[\]\\]/g, "").trim();
-    }).filter(i => i.length > 0);
-    return items.slice(0, 3);
-  }
-  return [];
-}
-
-function extractKeywords(jsonStr: string): string[] {
-  const match = jsonStr.match(/"(?:keywords)"\s*:\s*\[([^\]]*)(?:\]|$)/);
   if (match) {
     const rawItems = match[1];
     const items = rawItems.split(/",\s*"/).map(item => {
@@ -126,17 +98,16 @@ function cleanJsonString(str: string): string {
 }
 
 export default function App() {
+  const session = useRef(0);
+  const isValidSession = (id: number) => session.current === id;
   const [selectedTeacher, setSelectedTeacher] = useState<Teacher>(TEACHERS[0]);
   const [topicInput, setTopicInput] = useState("");
   const [currentTopic, setCurrentTopic] = useState("");
-  const [activeExpression, setActiveExpression] = useState<FacialExpression>("happy");
   const [blackboardNotes, setBlackboardNotes] = useState<string[]>([
     "Select a topic below",
     "Or write your own question",
     "Observe real-time lip synchronization!"
   ]);
-  const [keyTerms, setKeyTerms] = useState<string[]>(["Concept", "Example", "Application"]);
-  const prevKeywordsStrRef = useRef<string>("");
   const [boardCode, setBoardCode] = useState<string>(
     `MS. SOPHIA'S GENTLE TUTORIAL STATION\nPatient step-by-step teaching mode active.\n\nAsk any subject, algorithm, or math question below.`
   );
@@ -148,7 +119,7 @@ export default function App() {
     setHistory(previous => [...previous.slice(-6),
       {role: "user", content: question.slice(0, 1500)}, {role: "assistant", content}]);
   };
-  
+
   // API Key exhaustion alert status
   const [exhaustedKeys, setExhaustedKeys] = useState<{ [keyName: string]: string }>({});
 
@@ -203,11 +174,6 @@ export default function App() {
   const [spokenSentence, setSpokenSentence] = useState<string>("");
   const prevNotesStrRef = useRef<string>("");
   const prevCodeRef = useRef<string>("");
-  const prevExpressionRef = useRef<string>("");
-  const userPlaybackSpeed = 1.0;
-  const isBoardFullscreen = false;
-
-  // Adaptive Pedagogical Styling (Pragmatic vs Socratic vs Deep Rigorous)
 
   // Live Interactive Quiz States
   const [isQuizActive, setIsQuizActive] = useState<boolean>(false);
@@ -227,19 +193,14 @@ export default function App() {
 
   const {
     isSpeaking,
-    currentViseme,
-    volumeLevel,
     speakServerTTS,
     stopSpeech,
     preloadVoice,
-    currentWord,
-    playbackSpeed,
-    setPlaybackSpeed,
-    elevenLabsError,
+    speechError,
     bookmark, resumeAudio, pauseSpeech, resumeSpeech, activeSentence
   } = useVoice();
 
-  const status = preparing ? "Generating" : elevenLabsError ? "Audio interrupted" :
+  const status = preparing ? "Generating" : speechError ? "Audio interrupted" :
     isDoubtActive ? (isSpeaking ? "Answering question" : "Paused for question") :
     isPaused ? "Paused" : isLectureActive ? (isSpeaking ? "Speaking" : "Preparing audio") :
     isSpeaking ? "Speaking" : outcome;
@@ -256,7 +217,7 @@ export default function App() {
     }
   }, [activeSentence, isLectureActive, currentParaIndex]);
 
-  // Synchronously resume AudioContext and unmute WebRTC audio element on first user gesture
+  // Synchronously resume AudioContext on first user gesture
   useEffect(() => {
     const handleFirstInteraction = () => {
       try {
@@ -264,24 +225,6 @@ export default function App() {
       } catch (e) {
         console.warn("Could not resume AudioContext on interaction:", e);
       }
-
-      // Unmute/play any HTML audio tags in the page
-      const audioElements = document.querySelectorAll("audio");
-      audioElements.forEach((audioEl) => {
-        try {
-          audioEl.muted = false;
-          audioEl.volume = 1.0;
-          audioEl.play().catch(() => {});
-        } catch (e) {}
-      });
-
-      // Play any HTML video tags in the page (e.g. embedded video)
-      const videoElements = document.querySelectorAll("video");
-      videoElements.forEach((videoEl) => {
-        try {
-          videoEl.play().catch(() => {});
-        } catch (e) {}
-      });
 
       window.removeEventListener("click", handleFirstInteraction);
       window.removeEventListener("keydown", handleFirstInteraction);
@@ -431,14 +374,14 @@ export default function App() {
     }
   };
 
-  // Keep talking speed at default 1.0x
-  useEffect(() => {
-    setPlaybackSpeed(1.0);
-  }, [setPlaybackSpeed]);
+  const interruptLesson = () => {
+    session.current++;
+    stopSpeech();
+  };
 
   // Greet user on teacher change
   useEffect(() => {
-    stopSpeech();
+    interruptLesson();
     isInterruptedRef.current = true;
     setIsLectureActive(false);
     setIsLoading(false);
@@ -466,9 +409,7 @@ export default function App() {
       `Spec: Comprehensive Multi-Subject Mastery`,
       "Enter any math model or coding algorithm!"
     ]);
-    setKeyTerms(["Concept", "Example", "Application"]);
-    prevKeywordsStrRef.current = "";
-    
+
     // Provide illustrative initial board representation reflecting characters
     if (selectedTeacher.id === "sophia") {
       setBoardCode(
@@ -479,7 +420,6 @@ export default function App() {
         `PROF. BRADLEY'S RIGOROUS TUTORIAL BOARD\nStrict logical precision and step-by-step mastery active.\n\nAsk any advanced math, proof, or algorithm question below.`
       );
     }
-    setActiveExpression("happy");
     setSpokenSentence(selectedTeacher.greeting);
   }, [selectedTeacher]);
 
@@ -488,14 +428,12 @@ export default function App() {
     if (!from) setProgress(0);
     if (index >= paragraphsList.length) {
       setIsLectureActive(false);
-      setActiveExpression("listening");
       setIsPaused(false);
       return;
     }
 
     setCurrentParaIndex(index);
     setSpokenSentence(paragraphsList[index]);
-    setActiveExpression("explaining");
     setIsPaused(false);
 
     const onParaComplete = () => {
@@ -510,34 +448,22 @@ export default function App() {
         endListening();
         setOutcome(incomplete.current ? "Partial lesson" : "Lecture completed");
         setIsLectureActive(false);
-        setActiveExpression("listening");
         setIsPaused(false);
       }
     };
 
-    speakServerTTS(paragraphsList[index], teacher, onParaComplete, activeExpression, paragraphsList[index + 1], from, setProgress);
+    speakServerTTS(paragraphsList[index], teacher, onParaComplete, paragraphsList[index + 1], from, setProgress);
   };
 
   const raiseHandForDoubt = () => {
     interruption.current = bookmark();
     setIsPaused(false);
     isInterruptedRef.current = true;
-    orchestrator.interrupt();
+    interruptLesson();
     setIsLectureActive(false);
     setIsDoubtActive(true);
     setDoubtText("");
     setDoubtAnswer("");
-    setActiveExpression("thoughtful");
-  };
-
-  const handleSpeechTrigger = (textToSpeak: string, targetedExpression: FacialExpression) => {
-    // Legacy support or fallback replay
-    setSpokenSentence(textToSpeak);
-    setActiveExpression(targetedExpression);
-    const onComplete = () => {
-      setActiveExpression("listening");
-    };
-    speakServerTTS(textToSpeak, selectedTeacher, onComplete, targetedExpression);
   };
 
   const submitDoubtQuery = async (question: string, spoken = false) => {
@@ -547,7 +473,6 @@ export default function App() {
 
     setIsDoubtLoading(true);
     setDoubtAnswer("");
-    setActiveExpression("thoughtful");
 
     try {
       const interruptedSegment = lectureParagraphs[currentParaIndex] || "";
@@ -560,7 +485,6 @@ export default function App() {
           teacherName: selectedTeacher.name,
           teacherId: selectedTeacher.id,
           conversationHistory: history,
-          teacherStyle: selectedTeacher.role,
           doubt: question,
           interruptedParagraph: interruptedSegment,
           previousParagraph: lectureParagraphs[currentParaIndex - 1] || "",
@@ -575,7 +499,7 @@ export default function App() {
 
       const doubtData = await res.json();
       if (request !== questionId.current) return;
-      
+
       // Defensively coerce and extract string response from doubtData to prevent rendering objects in React
       let responseText = "";
       if (doubtData) {
@@ -589,18 +513,8 @@ export default function App() {
       if (!responseText) {
         responseText = "I apologize, but I could not formulate a clear response. Let's try again.";
       }
-      
-      const responseExpression = doubtData ? (doubtData.expression || doubtData.emotion || "explaining") : "explaining";
 
       setDoubtAnswer(responseText);
-      
-      const validExpressions: FacialExpression[] = ["happy", "explaining", "thoughtful", "excited", "listening"];
-      const finalExpressionStr = responseExpression.toLowerCase();
-      const finalDoubtExpression = validExpressions.includes(finalExpressionStr as any) 
-        ? (finalExpressionStr as FacialExpression) 
-        : "explaining";
-
-      setActiveExpression(finalDoubtExpression);
 
       // Set conversation log
       remember(question, responseText);
@@ -609,16 +523,14 @@ export default function App() {
       const onDoubtComplete = () => {
         if (request !== questionId.current) return;
         if (spoken) { resumeLecture(); return; }
-        setActiveExpression("listening");
       };
 
-      speakServerTTS(responseText, selectedTeacher, onDoubtComplete, finalDoubtExpression);
+      speakServerTTS(responseText, selectedTeacher, onDoubtComplete);
 
     } catch (err) {
       if (request !== questionId.current) return;
       console.error(err);
       setDoubtAnswer("I apologize, dear. My neural connections wavered. Could you ask me your question again?");
-      setActiveExpression("thoughtful");
     } finally {
       if (request === questionId.current) setIsDoubtLoading(false);
     }
@@ -655,7 +567,6 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           topic: currentTopic || topicInput || "React and TypeScript state rendering",
-          teacherStyle: selectedTeacher.role,
           boardCode: boardCode
         })
       });
@@ -688,7 +599,6 @@ export default function App() {
         body: JSON.stringify({
           topic: "Continue the overview with a step-by-step explanation of the existing lesson. " +
             JSON.stringify({topic, notes, overview: speech, board: code.split("\n").map((line,i) => [i+1,line])}),
-          teacherStyle: selectedTeacher.role,
           systemPrompt: teachingStyle(selectedTeacher.name, selectedTeacher.id) +
             'Return JSON {"steps":[{"lastLine":1,"speech":"..."}]}. Give at least two distinct spoken steps. ' +
             'Do not repeat the overview. Cover all numbered board lines in order, one transformation at a time. ' +
@@ -704,17 +614,16 @@ export default function App() {
     } catch (error) {
       console.warn("Keeping the original explanation", error);
     }
-    if (orchestrator.isValidSession(id)) incomplete.current = true;
+    if (isValidSession(id)) incomplete.current = true;
     return original;
   };
 
   const triggerSynchronousFetch = async (topicToTeach: string, sessionId: number) => {
-    if (!orchestrator.isValidSession(sessionId)) return;
+    if (!isValidSession(sessionId)) return;
 
     try {
       setIsLoading(true);
       setLessonText("Waiting for the lesson...");
-
 
       const res = await fetch("/api/teach", {
         signal: AbortSignal.timeout(60000),
@@ -722,7 +631,6 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           topic: topicToTeach,
-          teacherStyle: selectedTeacher.role,
           conversationHistory: history,
           systemPrompt: getAdaptivePrompt(selectedTeacher.name, selectedTeacher.id)
         })
@@ -733,7 +641,7 @@ export default function App() {
       }
 
       const finalPayload = await res.json();
-      if (!orchestrator.isValidSession(sessionId)) return;
+      if (!isValidSession(sessionId)) return;
 
       if (finalPayload.keyExhausted) {
         setExhaustedKeys(prev => ({
@@ -743,7 +651,6 @@ export default function App() {
       } else {
         setExhaustedKeys(prev => {
           const next = { ...prev };
-          delete next["GROQ_API_KEY"];
           delete next["OPENROUTER_API_KEY"];
           return next;
         });
@@ -763,14 +670,6 @@ export default function App() {
       if (!Array.isArray(finalNotes)) {
         finalNotes = typeof finalNotes === "string" ? [finalNotes] : [];
       }
-      let finalKeywords = finalPayload.keywords || [];
-      if (!Array.isArray(finalKeywords)) {
-        finalKeywords = typeof finalKeywords === "string" ? [finalKeywords] : [];
-      }
-      if (finalKeywords.length > 0) {
-        setKeyTerms(finalKeywords.slice(0, 3));
-      }
-
       let finalCode = "";
       if (finalPayload.boardCode) {
         if (typeof finalPayload.boardCode === "object") {
@@ -780,12 +679,10 @@ export default function App() {
         }
       }
 
-      const finalEmotion = finalPayload.emotion || finalPayload.expression || "happy";
-
       finalCode = normalizeExample(finalCode);
       const initial = alignBoard(finalSpeech, finalCode, finalPayload.boardSteps);
       const aligned = await expandLesson(topicToTeach, finalCode, finalNotes, initial.speech, initial.cues, sessionId);
-      if (!orchestrator.isValidSession(sessionId)) return;
+      if (!isValidSession(sessionId)) return;
       finalSpeech = aligned.speech;
       if (!finalSpeech.trim()) throw new Error("Missing fallback narration");
       setBoardCues(aligned.cues);
@@ -804,26 +701,20 @@ export default function App() {
       setIsLectureActive(true);
       playParagraphSequence(paragraphs, 0, selectedTeacher);
 
-      const validExpressions: FacialExpression[] = ["happy", "explaining", "thoughtful", "excited", "listening"];
-      if (validExpressions.includes(finalEmotion.toLowerCase() as any)) {
-        setActiveExpression(finalEmotion.toLowerCase() as FacialExpression);
-      }
-
       remember(topicToTeach, finalSpeech, finalCode);
 
     } catch (err) {
       console.error("Synchronous fallback teach error:", err);
-      if (orchestrator.isValidSession(sessionId)) {
+      if (isValidSession(sessionId)) {
         setLessonText("The lesson was interrupted and the retry failed. Please try the topic again.");
         setBlackboardNotes(["Error generating lesson", "Main board communication stalled", "Please retry the request"]);
         setBoardCode("// Connection error.");
         setLectureParagraphs([]);
         setCurrentParaIndex(0);
         setIsLectureActive(false);
-        setActiveExpression("thoughtful");
       }
     } finally {
-      if (orchestrator.isValidSession(sessionId)) {
+      if (isValidSession(sessionId)) {
         setIsLoading(false);
         setPreparing(false);
       }
@@ -832,19 +723,12 @@ export default function App() {
 
   const triggerTeachSession = async (topicToTeach: string) => {
     if (!topicToTeach.trim()) return;
-    
+
     endListening();
     questionId.current++;
     // Interrupt any active sequences and obtain the new active session ID
-    orchestrator.interrupt();
-    const currentSessionId = orchestrator.getCurrentSessionId();
-    
-    orchestrator.sseStartTime = Date.now();
-    orchestrator.sseFinishTime = 0;
-    orchestrator.totalCharsStreamed = 0;
-    const streamTaskId = `stream-${currentSessionId}-${Date.now()}`;
-    orchestrator.registerAsyncTask(streamTaskId, `Teaching Stream (Topic: "${topicToTeach}")`);
-    orchestrator.trackBoardRender("board_init", `Initializing board: "${topicToTeach}"`);
+    interruptLesson();
+    const currentSessionId = session.current;
 
     isInterruptedRef.current = true;
     setIsLectureActive(false);
@@ -863,17 +747,13 @@ export default function App() {
     setLessonText("");
     setLectureParagraphs([]);
     setCurrentParaIndex(0);
-    setActiveExpression("thoughtful");
     setBlackboardNotes(["Preparing blackboard... ", "Consulting learning archives...", "Syncing vocal expressions..."]);
     setBoardCode("// Connecting to OpenRouter stream pipeline...");
 
     // Reset progressive parsing deduplication caches
     prevNotesStrRef.current = "";
     prevCodeRef.current = "";
-    prevExpressionRef.current = "";
-    prevKeywordsStrRef.current = "";
-    setKeyTerms(["Concept", "Example", "Application"]);
-    
+
     const guided = quadraticLesson(topicToTeach, selectedTeacher.id === "charles");
     if (guided) {
       const speech = guided.paragraphs.join("\n\n");
@@ -882,12 +762,9 @@ export default function App() {
       setBoardCues(guided.cues);
       setLessonText(speech);
       setLectureParagraphs(guided.paragraphs);
-      setKeyTerms(["Quadratic formula", "Perfect square", "Square root"]);
       setIsLoading(false);
       isInterruptedRef.current = false;
       setIsLectureActive(true);
-      orchestrator.resolveAsyncTask(streamTaskId);
-      orchestrator.sseFinishTime = Date.now();
       remember(topicToTeach, speech, guided.code);
       playParagraphSequence(guided.paragraphs, 0, selectedTeacher);
       return;
@@ -904,7 +781,7 @@ export default function App() {
     // Trigger fallback within 12 seconds if streaming gets stuck or buffered
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     const fallbackTimer = setTimeout(() => {
-      if (!hasReceivedFirstChunk && orchestrator.isValidSession(currentSessionId)) {
+      if (!hasReceivedFirstChunk && isValidSession(currentSessionId)) {
         isSynchronousFallbackActive = true;
         console.warn("Teaching stream took too long or was buffered. Activating robust synchronous fallback...");
         try { abortController.abort(); } catch (e) {}
@@ -921,7 +798,6 @@ export default function App() {
         signal: abortController.signal,
         body: JSON.stringify({
           topic: topicToTeach,
-          teacherStyle: selectedTeacher.role,
           conversationHistory: history,
           systemPrompt: getAdaptiveStreamPrompt(selectedTeacher.name, selectedTeacher.id)
         })
@@ -949,10 +825,7 @@ export default function App() {
       let streamClosed = false;
       let parsedAnyNdjson = false;
       const {examples: ndjsonCodeChunks, paragraphs: ndjsonSpeechChunks} = sequence;
-      let ndjsonFinalEmotion = "happy";
       let streamKeyExhausted: { keyName: string; error: string } | null = null;
-
-      const validExpressions = ["happy", "explaining", "thoughtful", "excited", "listening"];
 
       const applyNdjsonLine = (rawLine: string): boolean => {
         const trimmedLine = rawLine.trim();
@@ -967,26 +840,7 @@ export default function App() {
           parsedAnyNdjson = true;
           if (obj.type === "end") return true;
 
-          if (obj.type === "meta") {
-            if (Array.isArray(obj.keywords) && obj.keywords.length > 0) {
-              const kw = obj.keywords.map((k: any) => String(k).trim()).filter(Boolean).slice(0, 3);
-              if (kw.length > 0) {
-                prevKeywordsStrRef.current = JSON.stringify(kw);
-                setKeyTerms(kw);
-              }
-            }
-            if (typeof obj.emotion === "string") {
-              const cleanEmotion = obj.emotion.trim().toLowerCase();
-              if (validExpressions.includes(cleanEmotion)) {
-                ndjsonFinalEmotion = cleanEmotion;
-                if (cleanEmotion !== prevExpressionRef.current) {
-                  prevExpressionRef.current = cleanEmotion;
-                  setActiveExpression(cleanEmotion as FacialExpression);
-                }
-              }
-            }
-            return true;
-          }
+          if (obj.type === "meta") return true;
 
           if (obj.type === "note" && obj.text) {
             const noteText = String(obj.text).trim();
@@ -995,7 +849,6 @@ export default function App() {
               const currentNotes = [...ndjsonNotes];
               prevNotesStrRef.current = JSON.stringify(currentNotes);
               setBlackboardNotes(currentNotes);
-              orchestrator.trackBoardRender("notes", `Streamed note #${currentNotes.length}`);
             }
             return true;
           }
@@ -1005,7 +858,6 @@ export default function App() {
             const combinedCode = ndjsonCodeChunks.join("\n");
             prevCodeRef.current = combinedCode;
             setBoardCode(combinedCode);
-            orchestrator.trackBoardRender("code", `Streamed code chunk (${combinedCode.length} chars)`);
             return true;
           }
 
@@ -1018,7 +870,7 @@ export default function App() {
 
               if (!hasPrefetchedParagraph) {
                 hasPrefetchedParagraph = true;
-                preloadVoice(paraText, selectedTeacher.elevenLabsVoice);
+                preloadVoice(paraText, selectedTeacher.id);
               }
             }
             return true;
@@ -1043,7 +895,7 @@ export default function App() {
 
       while (true) {
         // If vocal session changed mid-loop (user keypress or interruption), abort stream parsing directly!
-        if (!orchestrator.isValidSession(currentSessionId)) {
+        if (!isValidSession(currentSessionId)) {
           try { reader.cancel(); } catch (e) {}
           return;
         }
@@ -1063,7 +915,6 @@ export default function App() {
         }
 
         const chunk = done ? decoder.decode() + "\n" : decoder.decode(value, { stream: true });
-        orchestrator.recordStreamChars(chunk.length);
         streamBuffer += chunk;
 
         const lines = streamBuffer.split("\n");
@@ -1134,7 +985,6 @@ export default function App() {
                     lastTextUpdateMs = now;
                   }
 
-
                 }
 
                 const notes = extractBoardNotes(jsonPayloadBuffer);
@@ -1142,31 +992,14 @@ export default function App() {
                 if (notes && notes.length > 0 && notesStr !== prevNotesStrRef.current) {
                   prevNotesStrRef.current = notesStr;
                   setBlackboardNotes(notes);
-                  orchestrator.trackBoardRender("notes", `Received progressive update of ${notes.length} notes`);
-                }
-
-                const keywords = extractKeywords(jsonPayloadBuffer);
-                const keywordsStr = JSON.stringify(keywords);
-                if (keywords && keywords.length > 0 && keywordsStr !== prevKeywordsStrRef.current) {
-                  prevKeywordsStrRef.current = keywordsStr;
-                  setKeyTerms(keywords);
                 }
 
                 const code = extractBoardCode(jsonPayloadBuffer);
                 if (code && code !== prevCodeRef.current) {
                   prevCodeRef.current = code;
                   setBoardCode(normalizeExample(code));
-                  orchestrator.trackBoardRender("code", `Received progressive update of code snippet (${code.length} chars)`);
                 }
 
-                const emotion = extractEmotion(jsonPayloadBuffer);
-                if (emotion) {
-                  const cleanEmotion = emotion.trim().toLowerCase();
-                  if (validExpressions.includes(cleanEmotion) && cleanEmotion !== prevExpressionRef.current) {
-                    prevExpressionRef.current = cleanEmotion;
-                    setActiveExpression(cleanEmotion as FacialExpression);
-                  }
-                }
               }
             }
           } catch (e) {
@@ -1184,24 +1017,23 @@ export default function App() {
         return;
       }
 
-      if (streamKeyExhausted && !jsonPayloadBuffer && orchestrator.isValidSession(currentSessionId)) {
+      if (streamKeyExhausted && !jsonPayloadBuffer && isValidSession(currentSessionId)) {
         setExhaustedKeys(prev => ({
           ...prev,
           [streamKeyExhausted!.keyName]: streamKeyExhausted!.error
         }));
       }
 
-      if (!orchestrator.isValidSession(currentSessionId)) return;
+      if (!isValidSession(currentSessionId)) return;
       if (!jsonPayloadBuffer.trim()) throw new Error("Empty lesson stream");
       if (parsedAnyNdjson && !ndjsonNotes.length && !ndjsonCodeChunks.length && !ndjsonSpeechChunks.length) {
         throw new Error("No lesson content");
       }
 
       // Finalize interleaved NDJSON lesson if NDJSON was streamed
-      if (parsedAnyNdjson && orchestrator.isValidSession(currentSessionId)) {
+      if (parsedAnyNdjson && isValidSession(currentSessionId)) {
         setExhaustedKeys(prev => {
           const next = { ...prev };
-          delete next["GROQ_API_KEY"];
           delete next["OPENROUTER_API_KEY"];
           return next;
         });
@@ -1215,7 +1047,6 @@ export default function App() {
               signal: AbortSignal.timeout(25000),
               body: JSON.stringify({
                 topic: topicToTeach,
-                teacherStyle: selectedTeacher.role,
                 conversationHistory: history,
                 systemPrompt: teachingStyle(selectedTeacher.name, selectedTeacher.id)
                   + 'Continue this existing lesson. Return JSON {"speech":"..."} with ONLY the missing spoken explanations or unfinished conclusion. Explain the outstanding board examples using their actual values. Do not repeat completed narration or rewrite the board. Lesson data: '
@@ -1231,7 +1062,7 @@ export default function App() {
           } catch (error) {
             console.warn("Keeping original lesson after continuation failed", error);
           }
-          if (!orchestrator.isValidSession(currentSessionId)) return;
+          if (!isValidSession(currentSessionId)) return;
         }
         if (beforeRecovery === sequence.paragraphs.length) {
           if (missing.length || interrupted || streamKeyExhausted) incomplete.current = true;
@@ -1248,7 +1079,7 @@ export default function App() {
         const finalNotes = [...ndjsonNotes];
         const finalCode = ndjsonCodeChunks.join("\n");
         const expanded = await expandLesson(topicToTeach, finalCode, finalNotes, ndjsonSpeechChunks.join("\n\n"), sequence.cues, currentSessionId);
-        if (!orchestrator.isValidSession(currentSessionId)) return;
+        if (!isValidSession(currentSessionId)) return;
         setBoardCues(expanded.cues);
         const finalSpeech = expanded.speech;
 
@@ -1274,18 +1105,14 @@ export default function App() {
           playParagraphSequence(paragraphs, 0, selectedTeacher);
         }
 
-        if (validExpressions.includes(ndjsonFinalEmotion)) {
-          setActiveExpression(ndjsonFinalEmotion as FacialExpression);
-        }
-
         if (finalSpeech) {
           remember(topicToTeach, finalSpeech, finalCode);
         }
-      } else if (jsonPayloadBuffer && orchestrator.isValidSession(currentSessionId)) {
+      } else if (jsonPayloadBuffer && isValidSession(currentSessionId)) {
         try {
           const cleanedBuffer = cleanJsonString(jsonPayloadBuffer);
           const finalPayload = JSON.parse(cleanedBuffer);
-          
+
           if (finalPayload.keyExhausted) {
             setExhaustedKeys(prev => ({
               ...prev,
@@ -1294,7 +1121,6 @@ export default function App() {
           } else {
             setExhaustedKeys(prev => {
               const next = { ...prev };
-              delete next["GROQ_API_KEY"];
               delete next["OPENROUTER_API_KEY"];
               return next;
             });
@@ -1324,12 +1150,10 @@ export default function App() {
             }
           }
 
-          const finalEmotion = finalPayload.emotion || finalPayload.expression || "happy";
-
           finalCode = normalizeExample(finalCode);
           const initial = alignBoard(finalSpeech, finalCode, finalPayload.boardSteps);
           const aligned = await expandLesson(topicToTeach, finalCode, finalNotes, initial.speech, initial.cues, currentSessionId);
-          if (!orchestrator.isValidSession(currentSessionId)) return;
+          if (!isValidSession(currentSessionId)) return;
           finalSpeech = aligned.speech;
           if (!finalSpeech.trim()) throw new Error("Missing narration");
           setBoardCues(aligned.cues);
@@ -1348,11 +1172,6 @@ export default function App() {
           setIsLectureActive(true);
           playParagraphSequence(paragraphs, 0, selectedTeacher);
 
-          const validExpressions = ["happy", "explaining", "thoughtful", "excited", "listening"];
-          if (validExpressions.includes(finalEmotion.toLowerCase())) {
-            setActiveExpression(finalEmotion.toLowerCase() as FacialExpression);
-          }
-
           // Persist clean conversation history bounds
           remember(topicToTeach, finalSpeech, finalCode);
 
@@ -1361,7 +1180,7 @@ export default function App() {
         }
       }
     } catch (err) {
-      if (isSynchronousFallbackActive || !orchestrator.isValidSession(currentSessionId)) return;
+      if (isSynchronousFallbackActive || !isValidSession(currentSessionId)) return;
       clearTimeout(fallbackTimer);
       if (sequence.paragraphs.length || ndjsonNotes.length || sequence.examples.length ||
           extractSpeech(jsonPayloadBuffer).trim() || extractBoardCode(jsonPayloadBuffer).trim() ||
@@ -1375,9 +1194,7 @@ export default function App() {
     } finally {
       clearTimeout(fallbackTimer);
       clearTimeout(idleTimer);
-      orchestrator.resolveAsyncTask(streamTaskId);
-      orchestrator.sseFinishTime = Date.now();
-      if (orchestrator.isValidSession(currentSessionId) && !isSynchronousFallbackActive) {
+      if (isValidSession(currentSessionId) && !isSynchronousFallbackActive) {
         setIsLoading(false);
         setPreparing(false);
       }
@@ -1391,46 +1208,9 @@ export default function App() {
     setTopicInput("");
   };
 
-  // Derived state: active progress checklist step (0 = Intro, 1 = Theory, 2 = Example, 3 = Practice, 4 = Summary)
-  const activeProgressIndex = (() => {
-    if (isQuizActive) {
-      return 3; // Practice
-    }
-    const N = lectureParagraphs.length;
-    if (N === 0) {
-      return 0; // Default to Intro
-    }
-    if (!isLectureActive) {
-      if (currentParaIndex >= N - 1) {
-        return 4; // Summary
-      }
-      return 0; // Intro
-    }
-    
-    // During lecture active state:
-    if (currentParaIndex === 0) {
-      return 0; // Intro
-    }
-    if (currentParaIndex === N - 1) {
-      return 4; // Summary
-    }
-    // Middle paragraphs are divided between Theory and Example
-    const middleIndex = currentParaIndex;
-    const half = Math.ceil(N / 2);
-    if (middleIndex < half) {
-      return 1; // Theory
-    } else {
-      return 2; // Example
-    }
-  })();
-
-  const remainingMinutes = lectureParagraphs.length > 0
-    ? Math.max(0, lectureParagraphs.length - currentParaIndex)
-    : 0;
-
   const downloadNotes = (format: "pdf" | "md") => {
     if (!currentTopic && !lessonText) return;
-    
+
     const notesContent = `# Lecture Notes: ${currentTopic || "AI Lesson"}\n` +
       `Instructor: ${selectedTeacher.name} (${selectedTeacher.role})\n` +
       `Date: ${new Date().toLocaleDateString()}\n\n` +
@@ -1446,12 +1226,12 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    
+
     const safeTitle = (currentTopic || "lecture")
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/(^-|-$)/g, "");
-      
+
     link.setAttribute("download", `lecture-notes-${safeTitle || "ai"}.${format}`);
     document.body.appendChild(link);
     link.click();
@@ -1461,7 +1241,7 @@ export default function App() {
 
   return (
     <div className="w-full min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans overflow-x-hidden antialiased selection:bg-indigo-500/20">
-      
+
       {/* 1. HEADER SECTION (Professional Polish branding) */}
       <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between shrink-0 shadow-sm z-10">
         <div className="flex items-center gap-3">
@@ -1475,7 +1255,7 @@ export default function App() {
             <p className="text-[10px] text-slate-500 font-medium tracking-wide mt-0.5">Interactive Multi-Avatar Academic Portal</p>
           </div>
         </div>
-        
+
         <div className="flex items-center gap-3">
           {/* Active Status Ring */}
           <div className="flex items-center gap-2 bg-emerald-50 px-3 py-1.5 rounded-full border border-emerald-100 shadow-sm">
@@ -1490,10 +1270,10 @@ export default function App() {
 
       {/* 2. MAIN GRID LAYOUT */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto p-4 md:p-6 grid grid-cols-1 xl:grid-cols-12 gap-6 overflow-y-auto">
-        
+
         {/* LEFT COLUMN: CLASSROOM AND TEACHER CONTAINER (Span 12) */}
         <div className="xl:col-span-12 flex flex-col gap-6">
-          
+
           {/* TEACHER CONTROLS MAIN ROW */}
           <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col justify-between">
             <h2 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-3 flex items-center gap-1.5">
@@ -1516,7 +1296,7 @@ export default function App() {
                     <div className="flex items-center gap-2 mb-1.5">
                       <div 
                         className="w-3.5 h-3.5 rounded-full border border-white/20" 
-                        style={{ backgroundColor: cur.avatarStyle.shirtColor }} 
+                        style={{ backgroundColor: cur.color }}
                       />
                       <span className="text-xs font-bold truncate leading-none">{cur.name.split(" ")[1] || cur.name}</span>
                     </div>
@@ -1531,13 +1311,13 @@ export default function App() {
 
           {/* VIRTUAL LEADING STAGE WITH CENTERED BIG BLACKBOARD & SMALL CORNER OVERLAY AVATAR */}
           <div className="relative w-full">
-            
+
             {/* CLASSROOM BLACKBOARD LESSONS - FULL WIDTH & CENTERED */}
             <div 
               ref={boardRef} 
               className="w-full bg-emerald-950 border-8 border-amber-900 shadow-2xl flex flex-col justify-between text-white relative transition-all duration-300 rounded-3xl p-5 md:p-6 h-[700px] lg:h-[540px] max-sm:p-3 overflow-hidden"
             >
-              
+
               {/* Blackboard Heading */}
               <div className={"flex flex-wrap items-center justify-between gap-2 border-b border-emerald-900 pb-2 mb-2 select-none min-h-24 pr-24 " + (isQuizActive ? "lg:pr-32 lg:min-h-32" : "lg:min-h-0 lg:pr-0")}>
                 <span className="text-xs font-bold text-emerald-300 uppercase tracking-widest font-mono flex items-center gap-1 block">
@@ -1547,7 +1327,7 @@ export default function App() {
                 <span role="status" className="rounded-full bg-emerald-900 px-3 py-1 text-xs font-semibold text-emerald-100">
                   {status}
                 </span>
-                
+
                 <div className="flex flex-wrap items-center gap-2">
 
                   {currentTopic && (isLectureActive || isDoubtActive) && (
@@ -1584,7 +1364,7 @@ export default function App() {
 
               {/* DUAL-PANEL CHALK GRID */}
               <div className="flex-1 grid grid-cols-1 grid-rows-[2fr_3fr] lg:grid-rows-1 lg:grid-cols-12 gap-3 py-2 min-h-0">
-                
+
                 {/* Left Panel: Notes Generated by AI (5-cols) */}
                 <div ref={notesPanel} className="lg:col-span-5 min-w-0 overflow-x-hidden [overflow-wrap:anywhere] flex flex-col justify-start gap-3.5 pr-2 border-emerald-900/60 lg:border-r overflow-y-auto max-h-[350px] scrollbar-thin scrollbar-thumb-emerald-800">
                   <div className="flex items-center justify-between select-none">
@@ -1615,15 +1395,11 @@ export default function App() {
                         if (activeCue && activeCue.note >= 0) return index === activeCue.note;
                         if (!isSpeaking) return false;
                         const noteLower = note.toLowerCase();
-                        
+
                         // Check if any significant keyword matches
                         const hasKeywordMatch = spokenWords.some(w => noteLower.includes(w));
-                        
-                        // Check if current transient word matches
-                        const cWord = currentWord ? currentWord.toLowerCase().replace(/[.,\/#!$%\^&\*;:{}=\-_`~()?"']/g, "") : "";
-                        const hasCurrentWordMatch = cWord && cWord.length >= 3 && !["the", "and", "for", "with", "from"].includes(cWord) && noteLower.includes(cWord);
-                        
-                        return hasKeywordMatch || hasCurrentWordMatch;
+
+                        return hasKeywordMatch;
                       });
 
                       const isAnyActive = activeFlags.some(v => v === true);
@@ -1734,7 +1510,7 @@ export default function App() {
                                 <span className="text-[10px] text-emerald-500 italic">// Choose your option then click Submit</span>
                               )}
                             </div>
-                            
+
                             {!quizData.submitted ? (
                               <button
                                 type="button"
@@ -1744,7 +1520,7 @@ export default function App() {
                                   const isCorrect = quizData.selectedAnswer === quizData.correctAnswer;
                                   setQuizData({ ...quizData, submitted: true });
                                   const explanationSentence = (isCorrect ? "Excellent! That answer is correct. " : "That is not quite right. ") + quizData.explanation;
-                                  if (!isLectureActive && !isDoubtActive) handleSpeechTrigger(explanationSentence, isCorrect ? "happy" : "thoughtful");
+                                  if (!isLectureActive && !isDoubtActive) void speakServerTTS(explanationSentence, selectedTeacher, () => {});
                                 }}
                                 className="px-3.5 py-2 bg-yellow-400 hover:bg-yellow-500 disabled:bg-emerald-900/40 disabled:text-emerald-600 text-slate-950 font-bold rounded-lg text-[10px] transition uppercase tracking-wider font-mono self-end shrink-0"
                               >
@@ -1780,11 +1556,11 @@ export default function App() {
                         <span>// Interactive Board Draft:</span>
                         <span className="text-[9px] bg-emerald-900 px-1.5 py-0.5 rounded text-emerald-300 uppercase">Monospace Mode</span>
                       </p>
-                      
+
                       <div ref={boardPanel} className="min-w-0 overflow-x-hidden [overflow-wrap:anywhere] flex-1 bg-emerald-990/60 border border-emerald-900/80 rounded-xl p-3 font-mono text-xs overflow-y-auto leading-relaxed shadow-inner whitespace-pre-wrap relative scrollbar-thin scrollbar-thumb-emerald-800 h-[280px] md:h-[350px] max-h-[350px]">
                         {/* Realistic faint chalk-dust drawing layers */}
                         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-white/[0.02] via-transparent to-transparent pointer-events-none" />
-                        
+
                         {Object.keys(exhaustedKeys).length > 0 && (
                           <div className="mb-3 bg-red-950/80 border border-red-800/80 rounded-lg p-3 text-[10px] font-mono text-red-300 space-y-1.5 select-text">
                             <p className="font-bold text-red-400 flex items-center gap-1.5 uppercase tracking-wider text-[11px] animate-pulse">
@@ -1820,15 +1596,11 @@ export default function App() {
                                 if (activeCue && activeCue.first >= 0) return best ? scores[index] === best : index >= activeCue.first && index <= activeCue.last;
                                 if (!isSpeaking) return false;
                                 const lineLower = line.toLowerCase();
-                                
+
                                 // Highlight if line comments or structures match keywords
                                 const hasKeywordMatch = spokenWords.some(w => lineLower.includes(w));
-                                
-                                // Transient word
-                                const cWord = currentWord ? currentWord.toLowerCase().replace(/[.,\/#!$%\^&\*;:{}=\-_`~()?"']/g, "") : "";
-                                const hasCurrentWordMatch = cWord && cWord.length >= 3 && !stopwords.includes(cWord) && lineLower.includes(cWord);
-                                
-                                return hasKeywordMatch || hasCurrentWordMatch;
+
+                                return hasKeywordMatch;
                               });
 
                               const isAnyLineActive = lineActiveFlags.some(v => v === true);
@@ -1874,14 +1646,6 @@ export default function App() {
                   <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
                   <span className="truncate">Instructor: {selectedTeacher.name} • {selectedTeacher.specialty}</span>
                 </div>
-                {isSpeaking && (
-                  <div className="flex gap-0.5 items-end h-3 shrink-0">
-                    <div className="w-0.5 bg-yellow-400 rounded-full transition-all duration-75" style={{ height: `${Math.max(2, volumeLevel * 0.2)}px` }} />
-                    <div className="w-0.5 bg-yellow-400 rounded-full transition-all duration-75" style={{ height: `${Math.max(2, volumeLevel * 0.4)}px` }} />
-                    <div className="w-0.5 bg-yellow-400 rounded-full transition-all duration-75" style={{ height: `${Math.max(2, volumeLevel * 0.1)}px` }} />
-                    <div className="w-0.5 bg-yellow-50 rounded-full transition-all duration-75" style={{ height: `${Math.max(2, volumeLevel * 0.3)}px` }} />
-                  </div>
-                )}
               </div>
 
               <div 
@@ -1894,13 +1658,7 @@ export default function App() {
                 title={isQuizActive ? selectedTeacher.name : "Drag to reposition on desktop"}
               >
                 <div className="w-full h-full flex items-center justify-center relative pointer-events-none">
-                  <Avatar 
-                    teacher={selectedTeacher}
-                    expression={activeExpression}
-                    viseme={currentViseme}
-                    isSpeaking={isSpeaking}
-                    volumeLevel={volumeLevel}
-                  />
+                  <Avatar teacher={selectedTeacher} />
                 </div>
               </div>
 
@@ -1917,7 +1675,7 @@ export default function App() {
                     {preparing ? "Generating" : "Block " + (currentParaIndex + 1) + " of " + lectureParagraphs.length}
                   </span>
                 </div>
-                
+
                 <div ref={transcriptPanel} className="space-y-2.5 h-[160px] min-h-[100px] max-h-[1000px] resize-y overflow-y-auto scrollbar-thin scrollbar-thumb-slate-250 pr-1 select-text">
                   {lectureParagraphs.map((para, idx) => {
                     const isParaActive = idx === currentParaIndex && (isSpeaking || isPaused) && !isDoubtActive;
@@ -1940,42 +1698,12 @@ export default function App() {
                 </div>
               </div>
             )}
-            {false && isSpeaking && spokenSentence && (
-              <div className="mt-4 bg-slate-900 border border-slate-800 rounded-2xl p-4 text-center text-sm font-medium tracking-tight text-white shadow-lg animate-fade-in select-none">
-                <div className="flex items-center gap-2 justify-center mb-1 text-[10px] text-yellow-400 font-mono font-bold uppercase tracking-wider">
-                  <Volume2 className="w-3.5 h-3.5 text-yellow-400 animate-pulse" />
-                  <span>Instructor Captions</span>
-                </div>
-                <p className="leading-relaxed text-slate-100 max-w-3xl mx-auto font-sans">
-                  {(() => {
-                    const wordsList = spokenSentence.split(/\s+/);
-                    const cleanCurrent = currentWord.toLowerCase().replace(/[.,\/#!$%\^&\*;:{}=\-_`~()?"']/g, "");
-                    return wordsList.map((wd, wIdx) => {
-                      const cleanWd = wd.toLowerCase().replace(/[.,\/#!$%\^&\*;:{}=\-_`~()?"']/g, "");
-                      const isMatch = cleanCurrent && (cleanWd === cleanCurrent || cleanCurrent.includes(cleanWd) || cleanWd.includes(cleanCurrent));
-                      return (
-                        <span
-                          key={wIdx}
-                          className={`mx-0.5 px-1 py-0.5 rounded inline-block transition-all duration-100 ${
-                            isMatch
-                              ? "text-yellow-400 font-bold scale-105 bg-slate-800 border border-slate-700 shadow-[0_0_6px_rgba(234,179,8,0.2)]"
-                              : "text-slate-300 opacity-90"
-                          }`}
-                        >
-                          {wd}
-                        </span>
-                      );
-                    });
-                  })()}
-                </p>
-              </div>
-            )}
 
           </div>
 
           {/* DYNAMIC TEXT INTERACTION AREA & QUICK FEEDBAR */}
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-            
+
             {isDoubtActive ? (
               /* DUAL INTERACTIVE INTERRUPTED MODE PANELS */
               <div className="bg-slate-900 border-2 border-yellow-400 rounded-2xl p-5 text-white space-y-4 shadow-xl">
@@ -2026,7 +1754,7 @@ export default function App() {
                     <div className="text-xs text-slate-300">
                       Got stuck? Ask {selectedTeacher.name} anything about this mathematical formula or coding chunk. They will answer directly.
                     </div>
-                    
+
                     <button type="button" disabled={isDoubtLoading} onClick={() => toggleListening()} className="text-emerald-300 text-xs font-bold">
                       {isListening ? "Stop listening" : "Ask by voice"}
                     </button>
@@ -2082,8 +1810,6 @@ export default function App() {
                   </div>
                 </div>
 
-
-
                 {/* MAIN LESSON INPUT FIELD BAR */}
                 <form onSubmit={handleCustomSubmit} className="flex flex-col sm:flex-row gap-3 items-stretch">
                   <div className="flex-1 relative flex items-center">
@@ -2095,7 +1821,7 @@ export default function App() {
                       disabled={isLoading}
                       className="w-full text-slate-800 text-sm md:text-base outline-none bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white focus:ring-1 focus:ring-indigo-500 p-4 rounded-xl font-medium tracking-tight h-14 pr-24 transition-all"
                     />
-                    
+
                     {/* Floating tools inside input */}
                     <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5 z-10">
                       <button
@@ -2138,8 +1864,6 @@ export default function App() {
                       <span className="hidden leading-none xs:inline font-sans">Ask Doubt</span>
                     </button>
 
-
-
                     {/* Submit Send Button */}
                     <button
                       type="submit"
@@ -2154,9 +1878,9 @@ export default function App() {
               </>
             )}
 
-            {elevenLabsError && (
+            {speechError && (
               <div role="alert" className="flex items-center gap-3 text-sm text-amber-900 bg-amber-50 p-3 rounded-lg">
-                {elevenLabsError}
+                {speechError}
                 <button type="button" className="underline font-semibold" onClick={() => {
                   setIsPaused(false);
                   resumeSpeech();
@@ -2196,7 +1920,7 @@ export default function App() {
                       pauseSpeech();
                       setIsPaused(true);
                     }}
-                    disabled={isPaused || !!elevenLabsError || !isLectureActive || isDoubtActive}
+                    disabled={isPaused || !!speechError || !isLectureActive || isDoubtActive}
                     className="p-1 px-3 text-[10px] font-bold bg-rose-50 text-rose-600 border border-rose-200 rounded-md hover:bg-rose-100 disabled:opacity-50 transition flex items-center gap-1"
                   >
                     Pause
@@ -2208,7 +1932,7 @@ export default function App() {
                       isInterruptedRef.current = true;
                       questionId.current++;
                       endListening();
-                      stopSpeech();
+                      interruptLesson();
                       setOutcome("Stopped");
                       setIsLectureActive(false);
                       setIsPaused(false);
@@ -2228,45 +1952,10 @@ export default function App() {
                     </button>
                   )}
                 </div>
-                
+
                 <span className="text-[10px] text-slate-400 font-mono">
                   Paragraphs: {lectureParagraphs.length}
                 </span>
-              </div>
-            )}
-
-            {/* IMMERSIVE COMPANION SPOKEN TRANSCRIPT BLOCK */}
-            {false && lectureParagraphs.length > 0 && (
-              <div className="bg-slate-50 p-4 rounded-xl border border-slate-200/80 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
-                    Interactive Lecture Transcript (Paragraph Highlight)
-                  </span>
-                  <span className="text-[10px] text-slate-400 font-mono">
-                    {preparing ? "Generating" : "Block " + (currentParaIndex + 1) + " of " + lectureParagraphs.length}
-                  </span>
-                </div>
-                
-                <div className="space-y-2">
-                  {lectureParagraphs.map((para, idx) => {
-                    const isParaActive = idx === currentParaIndex && (isSpeaking || isPaused) && !isDoubtActive;
-                    return (
-                      <p 
-                        key={idx} 
-                        className={`text-xs md:text-sm leading-relaxed p-2 rounded-lg transition-all duration-300 ${
-                          isParaActive 
-                            ? "bg-yellow-50 border border-yellow-250 text-slate-900 font-medium scale-[1.01] shadow-sm"
-                            : "text-slate-600 border border-transparent"
-                        }`}
-                      >
-                        {isParaActive && (
-                          <span className="inline-flex mr-2 w-2 h-2 rounded-full bg-yellow-400 animate-ping" />
-                        )}
-                        "{isParaActive ? highlightSpeech(para, activeSentence) : para}"
-                      </p>
-                    );
-                  })}
-                </div>
               </div>
             )}
 

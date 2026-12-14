@@ -1,10 +1,7 @@
 import express from "express";
 import path from "path";
-import dotenv from "dotenv";
 import { createServer as createViteServer } from "vite";
 import { teachRouter } from "./server/routes/teach";
-
-dotenv.config();
 
 const app = express();
 const PORT = 3000;
@@ -25,7 +22,7 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
-    app.get("*", (req, res) => {
+    app.get("*", (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });
   }

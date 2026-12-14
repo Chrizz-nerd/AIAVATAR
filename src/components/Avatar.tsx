@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { FacialExpression, Teacher, VisemeType } from "../types";
+import { Teacher } from "../types";
 import { streamingAudioPlayer } from "../lib/StreamingAudioPlayer";
 // @ts-ignore SDK subpath may not ship TypeScript declarations
 import { SceneRendererSimplified, GpuContext, writeCollageContainer } from "@flexatar/scene-runtime/scene-renderer";
@@ -28,10 +28,6 @@ const portraitScene = (model: ArrayBuffer) => writeCollageContainer({
 
 interface AvatarProps {
   teacher: Teacher;
-  expression: FacialExpression;
-  viseme: VisemeType;
-  isSpeaking: boolean;
-  volumeLevel?: number;
 }
 async function bytes(path: string) {
   const response = await fetch(path);

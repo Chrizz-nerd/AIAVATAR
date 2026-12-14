@@ -2,8 +2,8 @@ import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 
 export interface SynthesizeResult {
   chunks: Array<{ text: string; audio: string; marks: {start: number; text: string}[] }>;
-  elevenLabsFailed: boolean;
-  errorType?: "AUTH" | "QUOTA" | "NETWORK";
+  speechFailed: boolean;
+  errorType?: "NETWORK";
 }
 
 const MAX_CACHE_ENTRIES = 200;
@@ -12,14 +12,7 @@ export class SpeechQueueService {
   private static ttsCache: Map<string, SynthesizeResult> = new Map();
 
   private static resolveEdgeVoice(voiceName: string): string {
-    const voiceNameStr = voiceName || "";
-    const isCharles =
-      voiceNameStr.toLowerCase().includes("charles") ||
-      voiceNameStr === "abRFZIdN4pvo8ZPmGxHP" ||
-      (!!process.env.ELEVENLABS_VOICE_ID_CHARLES &&
-        voiceNameStr === process.env.ELEVENLABS_VOICE_ID_CHARLES);
-
-    return isCharles ? "en-GB-RyanNeural" : "en-US-AriaNeural";
+    return voiceName?.toLowerCase() === "charles" ? "en-GB-RyanNeural" : "en-US-AriaNeural";
   }
 
   public static async synthesizeSpeech(
@@ -28,7 +21,7 @@ export class SpeechQueueService {
   ): Promise<SynthesizeResult> {
     const cleanText = text.trim();
     if (!cleanText) {
-      return { chunks: [], elevenLabsFailed: false };
+      return { chunks: [], speechFailed: false };
     }
 
     const edgeVoice = this.resolveEdgeVoice(voiceName);
@@ -73,7 +66,7 @@ export class SpeechQueueService {
 
       const result: SynthesizeResult = {
         chunks: [{ text: cleanText, audio: audioBuffer.toString("base64"), marks }],
-        elevenLabsFailed: false,
+        speechFailed: false,
       };
 
       if (this.ttsCache.size >= MAX_CACHE_ENTRIES) {
@@ -87,7 +80,7 @@ export class SpeechQueueService {
       console.error("[EdgeTTS] Speech synthesis failed:", err?.message || err);
       return {
         chunks: [],
-        elevenLabsFailed: true,
+        speechFailed: true,
         errorType: "NETWORK",
       };
     } finally {

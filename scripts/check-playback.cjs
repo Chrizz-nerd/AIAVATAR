@@ -31,12 +31,11 @@ global.fetch=async (_,options)=>{
 }
 const hook=load("src/hooks/useVoice.ts",{
   react:{useEffect:noop,useState:x=>[x,value=>changes.push(value)],useRef:current=>({current})},
-  "../lib/RealtimeOrchestrator":{orchestrator:{setStatus:noop,emit:noop,interrupt:noop}},
   "../lib/StreamingAudioPlayer":{streamingAudioPlayer:player}
 }).default()
 async function run(){
   let ends=0
-  const say=(id,next)=>hook.speakServerTTS("First. Second.",{elevenLabsVoice:id},()=>ends++,undefined,next)
+  const say=(id,next)=>hook.speakServerTTS("First. Second.",{id:id},()=>ends++,next)
   await say("Sophia","Next.")
   await flush()
   assert.equal(starts.length,1)
@@ -78,10 +77,10 @@ async function run(){
   const point = hook.bookmark()
   assert.ok(Math.abs(point.offset-1.25)<1e-8)
   hook.stopSpeech()
-  await hook.speakServerTTS("Short answer.",{elevenLabsVoice:"Sophia"},noop)
+  await hook.speakServerTTS("Short answer.",{id:"Sophia"},noop)
   await flush()
   starts.at(-1).onended()
-  await hook.speakServerTTS("First. Second.",{elevenLabsVoice:"Sophia"},noop,undefined,undefined,point)
+  await hook.speakServerTTS("First. Second.",{id:"Sophia"},noop,undefined,point)
   await flush()
   assert.equal(starts.at(-1).offset,point.offset)
   hook.stopSpeech()

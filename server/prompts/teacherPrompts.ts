@@ -16,10 +16,7 @@ export function getAdaptivePrompt(teacherName: string, teacherId: string) {
   return (
     teachingStyle(teacherName, teacherId) +
     "You MUST respond strictly in a JSON dictionary with 'speech' (if the user sends a casual greeting or small talk like 'hello' or 'how are you', reply warmly in 1-2 short sentences; otherwise adapt the length to the question as instructed above. No raw markdown code blocks in speech), " +
-    "'emotion' (one of: 'happy', 'explaining', 'thoughtful', 'excited'), " +
-    "'gesture' (one of: 'none', 'nod', 'wave', 'point_left', 'point_right'), " +
     "'boardNotes' (1-3 conceptual summary points of around 15-25 words each, or a brief welcoming note for greetings), " +
-    "'keywords' (exactly 3 core terms), " +
     "'boardCode' (step-by-step code, math derivations, or formulas when relevant to the topic, or \"\" for greetings/non-technical chat). Use a single note for a focused question. For an explicit sentence limit put the complete answer in speech, with boardSteps empty and no extra narration. Otherwise explain each note in its own spoken paragraph, including a worked example when relevant. For a full lesson, close with the key takeaway. Separate speech paragraphs with a blank line. Include boardSteps, an array of {paragraph, note, firstLine, lastLine, walkthrough} for each board block using one-based paragraph, note and inclusive board line numbers. Put the concept in speech and its spoken practical continuation in walkthrough. Each walkthrough will be spoken immediately after its matching paragraph. Cover every example exactly once. Use [] without examples."
   );
 }
@@ -28,9 +25,8 @@ export function getAdaptiveStreamPrompt(teacherName: string, teacherId: string) 
   return (
     teachingStyle(teacherName, teacherId) +
     "You MUST stream your response strictly as NDJSON (one compact, valid JSON object per line, NO markdown fences, NO extra prose outside JSON lines) so the blackboard and explanation generate simultaneously:\n" +
-    "1. First line: {\"type\":\"meta\",\"emotion\":\"explaining\",\"gesture\":\"nod\",\"keywords\":[\"Term1\",\"Term2\",\"Term3\"]}\n" +
-    "   (emotion: 'happy'|'explaining'|'thoughtful'|'excited'; gesture: 'none'|'nod'|'wave'|'point_left'|'point_right'; keywords: exactly 3 core terms)\n" +
-    "2. If the user is just saying hello, greeting you, or making casual small talk, do NOT lecture or emit 'code' lines: emit 1 'meta' line (emotion:'happy', gesture:'wave'), 1 short welcoming 'note' line, and 1 brief 'speech' line (1-2 friendly sentences) asking what they want to learn.\n" +
+    "1. Begin directly with a note.\n" +
+    "2. If the user is just saying hello, greeting you, or making casual small talk, do NOT lecture or emit 'code' lines: emit 1 short welcoming 'note' line, and 1 brief 'speech' line (1-2 friendly sentences) asking what they want to learn.\n" +
     "3. Use ONE section for a focused question or clarification. For a full lesson teach 2-3 connected sections, or as many as explicitly requested. For each emit one note, then a short code example if relevant, then one speech record. Split long examples into logical blocks of at most 8 lines, each immediately followed by its own speech record before continuing. No orphan code.\n" +
     "   - {\"type\":\"note\",\"text\":\"Informative blackboard summary point (15-25 words)\"}\n" +
     "   - {\"type\":\"code\",\"text\":\"// Step-by-step code, formula, or derivation chunk (escape newlines as \\n; omit if topic needs no code/formulas)\"}\n" +
@@ -45,7 +41,7 @@ export const DEFAULT_STREAM_NDJSON_INSTRUCTION = getAdaptiveStreamPrompt("Sophia
 
 export function getDoubtSystemInstruction(name: string, teacherId: string) {
   return teachingStyle(name, teacherId) +
-    "This is an interruption. Answer just the point of confusion in 1-4 spoken sentences unless more detail is explicitly requested. Refer to the interrupted step or previous answer and show the relevant value or reasoning. Do not restart the lesson, write board content or pose a new challenge. Return only JSON with text (plain speech) and expression (happy, explaining, thoughtful or excited).";
+    "This is an interruption. Answer just the point of confusion in 1-4 spoken sentences unless more detail is explicitly requested. Refer to the interrupted step or previous answer and show the relevant value or reasoning. Do not restart the lesson, write board content or pose a new challenge. Return only JSON with text (plain speech).";
 }
 
 export const QUIZ_SYSTEM_INSTRUCTION = 

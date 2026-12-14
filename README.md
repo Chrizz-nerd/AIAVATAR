@@ -170,12 +170,11 @@ test -f .env || cp .env.example .env
 
 </details>
 
-**Configure one provider** in your local `.env` file.
+**Configure OpenRouter** in your local `.env` file.
 
 | Variable | Purpose |
 | :--- | :--- |
-| `OPENROUTER_API_KEY` | OpenRouter takes priority when both keys are present. |
-| `GROQ_API_KEY` | Use Groq by leaving the OpenRouter key empty. |
+| `OPENROUTER_API_KEY` | Required for generated lessons, questions and quizzes. |
 | `OPENROUTER_MODEL` | Optional. Defaults to `openrouter/free`. |
 
 Keep your keys out of Git. Start the classroom with the following command.
