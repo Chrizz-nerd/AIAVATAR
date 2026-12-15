@@ -50,8 +50,7 @@ const server=app.listen(0,"127.0.0.1",async()=>{
     assert.equal(lesson.reviewed,true);
     assert.equal(lesson.steps.length,3);
     assert.match(calls[0].messages[0].content,teacher==="sophia"?/Sophia/:/Charles/);
-    assert.equal(calls[0].model,"google/gemma-4-31b-it:free");
-    assert.equal(calls[1].model,"openrouter/free");
+    for (const call of calls) assert.equal(call.model,"meta/muse-ember-1.1:free");
     assert.match(calls[1].messages[0].content,/Previous attempt/);
     assert.equal(calls.length,3);
   }
@@ -59,9 +58,9 @@ const server=app.listen(0,"127.0.0.1",async()=>{
   assert.equal((await post("sophia")).status,422);
   queue=[{steps:correct},new Response("",{status:503})];
   assert.equal((await (await post("charles")).json()).reviewed,false);
-  queue=[new Response("temporarily busy",{status:429}),{steps:correct}];
+  queue=[new Response("temporarily busy",{status:503}),{steps:correct},{ok:true}];
   assert.equal((await post("sophia")).status,200);
-  assert.equal(calls.length,2);
+  assert.equal(calls.length,3);
   queue=[new Response("daily quota",{status:429})];
   const limited=await post("charles");
   assert.equal(limited.status,429);

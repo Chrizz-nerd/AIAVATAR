@@ -17,7 +17,8 @@ function getOpenRouterConfig() {
   if (!apiKey || apiKey === "YOUR_OPENROUTER_API_KEY" || apiKey.startsWith("YOUR_")) {
     throw new Error("OPENROUTER_API_KEY is not set or invalid.");
   }
-  const model = process.env.OPENROUTER_MODEL || "openrouter/free";
+  const selected = process.env.OPENROUTER_MODEL?.trim();
+  const model = !selected || selected === "openrouter/free" ? "meta/muse-ember-1.1:free" : selected;
   return { apiKey, model };
 }
 

@@ -175,7 +175,7 @@ test -f .env || cp .env.example .env
 | Variable | Purpose |
 | :--- | :--- |
 | `OPENROUTER_API_KEY` | Required for generated lessons, questions and quizzes. |
-| `OPENROUTER_MODEL` | For lessons, an empty value or openrouter/free selects Google Gemma 4 31B IT (free) first and the free router as fallback. A specific model ID pins lesson requests to that model. |
+| `OPENROUTER_MODEL` | An empty value or the legacy `openrouter/free` setting selects `meta/muse-ember-1.1:free` for lessons, retries, reviews, quizzes and questions. A specific model ID overrides this default. |
 
 Lessons use one structured response for the board, speech and notes. The server checks the steps and requests an AI review before playback. A lesson can use up to two generation attempts and one review, which count against the provider quota. A notice appears if review is unavailable for a multi-step lesson. Checks catch specific errors and cannot guarantee factual accuracy. The previous lesson stays available if generation fails.
 
