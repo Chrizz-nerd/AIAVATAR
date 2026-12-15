@@ -18,6 +18,10 @@ export class LessonSequence {
 
   private spokenNotes = new Set<number>();
 
+  hasNarration() {
+    return this.paragraphs.some(text => text.trim().length > 0);
+  }
+
   missingNotes(notes: string[]) {
     const missing = notes.flatMap((_, i) => this.spokenNotes.has(i) ? [] : [i]);
     if (this.nextLine > this.firstPending) {

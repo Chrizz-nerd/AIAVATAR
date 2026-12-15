@@ -201,7 +201,7 @@ export default function App() {
     bookmark, resumeAudio, pauseSpeech, resumeSpeech, activeSentence
   } = useVoice();
 
-  const status = preparing ? "Generating" : speechError ? "Audio interrupted" :
+  const status = preparing ? (outcome === "Retrying lesson" ? outcome : "Generating") : speechError ? "Audio interrupted" :
     isDoubtActive ? (isSpeaking ? "Answering question" : "Paused for question") :
     isPaused ? "Paused" : isLectureActive ? (isSpeaking ? "Speaking" : "Preparing audio") :
     isSpeaking ? "Speaking" : outcome;
@@ -645,12 +645,13 @@ export default function App() {
     return original;
   };
 
-  const triggerSynchronousFetch = async (topicToTeach: string, sessionId: number) => {
+  const triggerSynchronousFetch = async (topicToTeach: string, sessionId: number, draft?: {notes:string[], code:string, paragraphs:string[]}) => {
     if (!isValidSession(sessionId)) return;
     const follow = nextLesson(topicToTeach, history);
 
     try {
       setIsLoading(true);
+      setOutcome("Retrying lesson");
       setLessonText("Waiting for the lesson...");
 
       const res = await fetch("/api/teach", {
@@ -723,6 +724,7 @@ export default function App() {
         finalNotes = structured.map(step => step.note);
         initial = {speech:sequence.paragraphs.join("\n\n"), cues:sequence.cues};
       }
+      if (!initial.speech.trim()) throw Error("Retry returned no narration");
       const aligned = await expandLesson(topicToTeach, finalCode, finalNotes, initial.speech, initial.cues, sessionId);
       if (!isValidSession(sessionId)) return;
       finalSpeech = aligned.speech;
@@ -748,10 +750,13 @@ export default function App() {
     } catch (err) {
       console.error("Synchronous fallback teach error:", err);
       if (isValidSession(sessionId)) {
-        setLessonText("The lesson was interrupted and the retry failed. Please try the topic again.");
-        setBlackboardNotes(["Error generating lesson", "Main board communication stalled", "Please retry the request"]);
-        setBoardCode("// Connection error.");
-        setLectureParagraphs([]);
+        const retained = draft?.paragraphs ?? [];
+        setOutcome(retained.length ? "Partial lesson" : "Generation failed");
+        incomplete.current = true;
+        setLessonText(retained.join("\n\n"));
+        setBlackboardNotes([...(draft?.notes ?? []), "The teacher couldn't finish generating the lesson. Select Retry lesson to try again."]);
+        setBoardCode(draft?.code ?? "");
+        setLectureParagraphs(retained);
         setCurrentParaIndex(0);
         setIsLectureActive(false);
       }
@@ -780,7 +785,7 @@ export default function App() {
     setIsPaused(false);
     setPreparing(true);
     setShowAll(false);
-    setOutcome("Lesson interrupted");
+    setOutcome("Generating");
     setIsDoubtActive(false);
     setIsDoubtLoading(false);
     incomplete.current = false;
@@ -791,7 +796,7 @@ export default function App() {
     setLectureParagraphs([]);
     setCurrentParaIndex(0);
     setBlackboardNotes(["Preparing blackboard... ", "Consulting learning archives...", "Syncing vocal expressions..."]);
-    setBoardCode("// Connecting to OpenRouter stream pipeline...");
+    setBoardCode("");
 
     // Reset progressive parsing deduplication caches
     prevNotesStrRef.current = "";
@@ -980,6 +985,7 @@ export default function App() {
         clearTimeout(idleTimer);
         if (done && !streamBuffer.trim()) break;
 
+        if (!isValidSession(currentSessionId) || isSynchronousFallbackActive) return;
         if (!hasReceivedFirstChunk) {
           hasReceivedFirstChunk = true;
           clearTimeout(fallbackTimer);
@@ -1109,6 +1115,7 @@ export default function App() {
           return next;
         });
 
+        if (!sequence.hasNarration()) throw Error("Stream returned board content without narration");
         const missing = sequence.missingNotes(ndjsonNotes);
         if (follow && ndjsonSpeechChunks.length < 2) interrupted = true;
         const beforeRecovery = sequence.paragraphs.length;
@@ -1144,9 +1151,7 @@ export default function App() {
           }
         }
         if (!sequence.paragraphs.length) {
-          setLessonText("The board is available, but the spoken explanation could not be generated.");
-          setIsLectureActive(false);
-          return;
+          throw Error("Missing spoken explanation");
         }
         const finalNotes = [...ndjsonNotes];
         const finalCode = ndjsonCodeChunks.join("\n");
@@ -1224,6 +1229,7 @@ export default function App() {
 
           finalCode = normalizeExample(finalCode);
           const initial = alignBoard(narration(finalSpeech), finalCode, finalPayload.boardSteps);
+          if (!initial.speech.trim()) throw Error("Missing narration");
           const aligned = await expandLesson(topicToTeach, finalCode, finalNotes, initial.speech, initial.cues, currentSessionId);
           if (!isValidSession(currentSessionId)) return;
           finalSpeech = aligned.speech;
@@ -1254,15 +1260,16 @@ export default function App() {
     } catch (err) {
       if (isSynchronousFallbackActive || !isValidSession(currentSessionId)) return;
       clearTimeout(fallbackTimer);
-      if (sequence.paragraphs.length || ndjsonNotes.length || sequence.examples.length ||
-          extractSpeech(jsonPayloadBuffer).trim() || extractBoardCode(jsonPayloadBuffer).trim() ||
-          extractBoardNotes(jsonPayloadBuffer).length) {
-        console.warn("Preserving the existing lesson", err);
-        return;
-      }
       isSynchronousFallbackActive = true;
-      console.warn("Retrying empty lesson once", err);
-      await triggerSynchronousFetch(topicToTeach, currentSessionId);
+      console.warn("Retrying an unusable lesson stream once", err);
+      // A note or code record also contains "text". Never play it as narration.
+      const legacySpeech = /"speech"\s*:/.test(jsonPayloadBuffer) && !/"type"\s*:/.test(jsonPayloadBuffer)
+        ? narration(extractSpeech(jsonPayloadBuffer)) : "";
+      await triggerSynchronousFetch(topicToTeach, currentSessionId, {
+        notes: ndjsonNotes.length ? ndjsonNotes : extractBoardNotes(jsonPayloadBuffer),
+        code: sequence.examples.join("\n") || normalizeExample(extractBoardCode(jsonPayloadBuffer)),
+        paragraphs: sequence.hasNarration() ? sequence.paragraphs : legacySpeech ? [legacySpeech] : []
+      });
     } finally {
       clearTimeout(fallbackTimer);
       clearTimeout(idleTimer);
@@ -1399,6 +1406,9 @@ export default function App() {
                 <span role="status" className="rounded-full bg-emerald-900 px-3 py-1 text-xs font-semibold text-emerald-100">
                   {status}
                 </span>
+                {!preparing && !isLectureActive && (outcome === "Generation failed" || outcome === "Partial lesson") && (
+                  <button type="button" className="rounded-full bg-amber-200 px-3 py-1 text-xs font-bold text-emerald-950" onClick={() => triggerTeachSession(currentTopic)}>Retry lesson</button>
+                )}
 
                 <div className="flex flex-wrap items-center gap-2">
 
