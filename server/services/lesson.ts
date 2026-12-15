@@ -129,9 +129,12 @@ export async function makeLesson(topic:string, teacher:string, messages:Message[
   for (let attempt=0; attempt<2 && Date.now()<deadline; attempt++) {
     try {
       delivery.signal?.throwIfAborted();
-      const stream = attempt === 0 && delivery.onStep && process.env.LESSON_AI_REVIEW !== "true";
+      const stream = attempt === 0 && process.env.LESSON_AI_REVIEW !== "true" && delivery.onStep;
+      const opening = detailed
+        ? "\nFor step one give the key idea immediately in ONE short sentence (about 12-18 words), with a brief note and at most one board line. Put detailed examples and code in later steps."
+        : "";
       const raw = stream
-        ? await readLesson(topic, messages, guide + "\nBegin with a short, useful first step. Keep long examples for later steps.", timeoutSignal(32000), delivery.onStep!)
+        ? await readLesson(topic, messages, guide + opening, timeoutSignal(32000), stream)
         : await ask(guide+repair,messages,32000);
       draft = validateLesson(topic,raw?.steps,detailed);
       break;

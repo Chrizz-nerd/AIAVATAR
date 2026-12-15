@@ -20,7 +20,7 @@ const {boardAt} = load("boardAt");
 const notes = ["A B C D E F","Another note"], code = "first\nsecond\nthird\nlast";
 const cues = [{note:0,first:0,last:2},{note:1,first:3,last:3}];
 const view = (i,p)=>boardAt(notes,code,cues,i,2,p);
-assert.deepEqual(view(0,0),{notes:["A"],code:""});
+assert.deepEqual(view(0,0),{notes:[notes[0]],code:""});
 assert.equal(view(0,0.45).code,"first\nsecond");
 assert.deepEqual(view(1,0).notes,[notes[0],"Another"]);
 assert.equal(view(1,0).code,"first\nsecond\nthird");

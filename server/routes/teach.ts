@@ -235,6 +235,9 @@ teachRouter.post("/lesson", async (req: Request, res: Response) => {
   const streaming = req.get("accept") === "application/x-ndjson";
   const send = (event: unknown) => {
     if (!res.headersSent) {
+      // Small steps should reach the browser without waiting for a compression buffer.
+      res.setHeader("Cache-Control", "no-store, no-transform");
+      res.setHeader("Content-Encoding", "identity");
       res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
       res.setHeader("X-Accel-Buffering", "no");
     }

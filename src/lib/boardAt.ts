@@ -12,7 +12,8 @@ export function boardAt(notes: string[], code: string, cues: (BoardCue | undefin
     Math.min(notes.length - 1, Math.floor(byTime * notes.length));
   const previous = through.slice(0, -1).some(c => c?.note === noteIndex);
   const visible = notes.slice(0, noteIndex + 1);
-  if (!previous && visible[noteIndex]) {
+  // The opening note is useful immediately, even while its voice clip loads.
+  if (index > 0 && !previous && visible[noteIndex]) {
     const words = visible[noteIndex].split(/\s+/);
     visible[noteIndex] = words.slice(0, Math.max(1, Math.ceil(words.length * p / 0.42))).join(" ");
   }

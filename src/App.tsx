@@ -53,7 +53,7 @@ export default function App() {
       {role: "user", content: question.slice(0, 1500)}, {role: "assistant", content}]);
   };
 
-  const playback = useRef<{paragraphs:string[]; pending:boolean; paused?:boolean; restart?:boolean; wake?:()=>void}>({paragraphs:[], pending:false});
+  const playback = useRef<{paragraphs:string[]; pending:boolean; index?:number; paused?:boolean; restart?:boolean; wake?:()=>void}>({paragraphs:[], pending:false});
   const requestController = useRef<AbortController | null>(null);
   useEffect(() => () => { requestController.current?.abort(); session.current++; }, []);
   const [quotaExhausted, setQuotaExhausted] = useState(false);
@@ -366,6 +366,7 @@ export default function App() {
 
   const playParagraphSequence = (paragraphsList: string[], index: number, teacher: Teacher, from?: Bookmark) => {
     const queue = playback.current;
+    queue.index = index;
     queue.paused = queue.restart = false;
     setPreparing(false);
     if (!from) setProgress(0);
@@ -622,7 +623,8 @@ export default function App() {
           const wake = queue.wake;
           queue.wake = undefined;
           wake();
-        } else if (event.step) {
+        } else if (event.step && steps.length === (queue.index ?? 0) + 2) {
+          // Only the very next clip should compete with the current audio request.
           void preloadVoice(event.step.speech, selectedTeacher.id);
         }
         received = steps;
