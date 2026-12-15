@@ -25,8 +25,67 @@ export function quadraticLesson(topic: string, strict: boolean) {
     paragraphs: steps.map(s => s[2]), cues: steps.map((_, i) => ({first:i, last:i, note:i}))};
 }
 
+// Match only the general introduction. Specific measurements, language,
+// length or proof-method requests still go to the model.
+export function pythagorasLesson(topic: string, strict: boolean) {
+  const request = topic.toLowerCase().trim().replace(/['\u2019]/g, "").replace(/\s+/g, " ");
+  if (!/^(?:(?:can|could|would) (?:you|u) )?(?:please )?(?:(?:teach|explain|show|prove|derive)(?: me)? (?:about )?|what is )?(?:the )?pythagor(?:ean|eam|ian|as|ass) theorem(?: (?:step by step|in detail|please))?[.!?]*$/.test(request)) return;
+  const steps = [
+    ["Find the right angle before choosing the sides.", "a, b: legs meeting at 90 degrees\nc: hypotenuse opposite the right angle",
+      (strict ? "First identify the right angle. Which side lies opposite it? " : "Imagine walking east, then turning left and walking north. Could you take a shortcut home? ") +
+      "Your two paths meet at a right angle. Call their lengths a and b. The straight path back to the start is the longest side. We call it the hypotenuse, and label its length c."],
+    ["The squares represent areas, not distances.", "a^2 + b^2 = c^2",
+      "Draw a square on each side of the triangle. A square with side a has area a times a, or a squared. The Pythagorean theorem says the areas of the two smaller squares add up to the area of the largest one. That's why the formula is a squared plus b squared equals c squared. It applies to right triangles."],
+    ["Why it works: count the same area two ways.", "Outer square: (a + b)^2\nFour triangles: 4(ab/2) = 2ab",
+      "Let's see why those areas match. Make four copies of the triangle. Put one right angle at each corner of a large square. Along each edge, place a leg of length a followed by a leg of length b, so each edge measures a plus b. Each triangle covers half of a rectangle with sides a and b. Together the four triangles cover twice a times b."],
+    ["The uncovered middle is a square of side c.", "Middle area = (a + b)^2 - 2ab\n             = a^2 + 2ab + b^2 - 2ab\n             = a^2 + b^2 = c^2",
+      "The four sloping sides form the boundary of the gap. Each measures c. At each corner of the gap, the two pointed angles of the triangles add to ninety degrees, leaving another ninety degrees along the straight edge. So the gap really is a square. Its area is c squared. Subtract the triangles from the outer square. When you expand the outer area, the two middle terms are each a times b. Together they exactly match the area of the four triangles. Subtracting leaves a squared plus b squared."],
+    ["Work out the shortcut for a 3 m by 4 m walk.", "a = 3 m, b = 4 m\nc^2 = 3^2 + 4^2 = 9 + 16 = 25 m^2",
+      "Now walk three metres east and four metres north. The two little squares cover nine and sixteen square metres. Together that's twenty five square metres. Have we found the length of the shortcut yet? We've found the area of its square."],
+    ["Take the positive square root to get a length.", "c = sqrt(25) = 5 m\nCheck: 5^2 = 25 and 4 < 5 < 7",
+      "What positive length multiplied by itself gives twenty five? Five. Taking the square root converts the area back to a length. We choose the positive root because a distance cannot be negative. Five metres is longer than either leg and shorter than the seven metres we walked. The shortcut saves two metres."],
+    ["Find a missing leg by subtracting its partner's square.", "c = 13 m, a = 5 m\nb^2 = 13^2 - 5^2 = 169 - 25 = 144\nb = 12 m     Check: 25 + 144 = 169",
+      (strict ? "Test your choice of operation. " : "Let's try it the other way around. ") +
+      "Suppose the shortcut is thirteen metres and one leg is five. Should we add or subtract? The large square already includes both small areas, so take away the known one. One hundred and sixty nine minus twenty five leaves one hundred and forty four. Its square root is twelve metres. Check by adding the two smaller areas back together. They give one hundred and sixty nine, exactly as required."]
+  ];
+  let line = 0;
+  return {notes: steps.map(s => s[0]), code: steps.map(s => s[1]).join("\n"),
+    paragraphs: steps.map(s => s[2]), cues: steps.map((step, note) => {
+      const first = line;
+      line += step[1].split("\n").length;
+      return {first, last:line - 1, note};
+    })};
+}
+
+function limited(topic: string) {
+  return /\b(brief(?:ly)?|short|concise|summary|summari[sz]e|quick(?:ly)?|only|just|under \d+|(?:one|two|three|\d+)[ -](?:sentences?|words?|lines?|points?|steps?)|without (?:an? )?(?:example|proof)|no (?:examples?|proof))\b/i.test(topic);
+}
+
+export function fullLesson(topic: string) {
+  if (limited(topic)) return false;
+  return /\b(teach|tutor|walk me through|help me understand|from scratch|in depth|in detail|step.by.step|how .+ works?|explain(?! (?:why|this line|that line)\b)|prove|derive)\b/i.test(topic) ||
+    /\b(theorem|theory|principle|law)\b/i.test(topic) && !/\b(who|when|which|name|state|formula for)\b/i.test(topic);
+}
+
+export function lessonGuidance(topic: string) {
+  if (!fullLesson(topic)) return "";
+  return "\nThis is a teaching request. Use 3 to 5 connected sections. " +
+    "Start with a concrete problem and identify what the learner needs to find. Define the idea and when it applies. " +
+    "Explain WHY it works by tracing cause and effect, or give a valid argument for a theorem. Distinguish proof from checking one example. " +
+    "For a formula, explain every symbol, assumption, operation and unit. Show the formula, substitution, intermediate steps and result on separate board lines. " +
+    "For other topics show a worked application or a trace. Explain each choice in your own words like a tutor. " +
+    "Let the student predict a step, resolve it and check the answer. Explain one likely mistake. Avoid a list of facts or a string of equations read aloud.";
+}
+
 export function needsWalkthrough(topic: string, code: string, paragraphs: string[], cues: (BoardCue | undefined)[]) {
-  if (/\b(brief(?:ly)?|short|concise|summary|summari[sz]e|quick|only|just|one sentence|under \d+)\b/i.test(topic)) return false;
+  if (limited(topic)) return false;
+  if (fullLesson(topic)) {
+    const text = paragraphs.join(" ");
+    const formula = /\b(theorem|formula|equation|derive|derivation)\b/i.test(topic);
+    if (paragraphs.length < 3 || text.trim().split(/\s+/).length < 65) return true;
+    if (formula && (code.split("\n").filter(l => l.trim()).length < 3 || !/[=<>+\-*/^]/.test(code))) return true;
+    if (!code.trim() && !/\b(example|suppose|imagine|consider|instance|say we|let's try)\b/i.test(text)) return true;
+  }
   const lines = code.split("\n").filter(line => line.trim()).length;
   const derivation = /\b(derive|derivation|prove|proof|step.by.step|dry.run|walk.through)\b/i.test(topic);
   if (lines < 3 && !derivation) return false;

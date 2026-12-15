@@ -1,4 +1,4 @@
-﻿const assert = require("node:assert/strict");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const {transformSync} = require("esbuild");
 function load(name) {
@@ -54,7 +54,7 @@ async function testPdf(){
 }
 testPdf().then(()=>console.log("Progressive board and multipage PDF structure passed"));
 
-const {quadraticLesson, needsWalkthrough, readWalkthrough} = load("lessonDepth");
+const {pythagorasLesson, lessonGuidance, quadraticLesson, needsWalkthrough, readWalkthrough} = load("lessonDepth");
 for (const strict of [true,false]) {
   const lesson = quadraticLesson("Derive Quadratic Formula",strict);
   assert.equal(lesson.paragraphs.length,8);
@@ -77,3 +77,37 @@ assert.equal(readWalkthrough(steps.slice(0,1),lines,2),undefined);
 assert.equal(readWalkthrough(steps.slice().reverse(),lines,2),undefined);
 assert.equal(readWalkthrough(steps,lines+"\nf",2),undefined);
 console.log("Eight aligned derivation steps, brevity and incomplete coverage checks passed");
+
+for (const strict of [true,false]) {
+  for (const topic of ["teach me pythagorean theorem", "teach pythagoream theorem", "Explain Pythagoras' theorem."]) {
+    const lesson = pythagorasLesson(topic, strict);
+    assert.equal(lesson.paragraphs.length,7);
+    assert.match(lesson.code,/a\^2 \+ b\^2 = c\^2/);
+    assert.match(lesson.code,/4\(ab\/2\) = 2ab/);
+    assert.match(lesson.code,/sqrt\(25\) = 5 m/);
+    assert.match(lesson.code,/169 - 25 = 144/);
+    assert.match(lesson.paragraphs.join(" "),/positive root/);
+    assert.equal(needsWalkthrough(topic,lesson.code,lesson.paragraphs,lesson.cues),false);
+    let first = 0;
+    lesson.cues.forEach(({last,first:start},i) => {
+      assert.equal(start, first);
+      const visible = boardAt(lesson.notes,lesson.code,lesson.cues,i,7,1);
+      assert.equal(visible.notes.length,i+1);
+      assert.equal(visible.code.split("\n").length,last+1);
+      first = last+1;
+    });
+    assert.equal(first,lesson.code.split("\n").length);
+  }
+}
+for (const topic of ["Briefly explain Pythagorean theorem","Pythagorean theorem formula only","Teach me Pythagorean theorem in two sentences"]) {
+  assert.equal(pythagorasLesson(topic,false),undefined);
+  assert.equal(lessonGuidance(topic),"");
+  assert.equal(needsWalkthrough(topic,"a^2 + b^2 = c^2",["A summary"],[]),false);
+}
+assert.equal(pythagorasLesson("Teach me Pythagorean theorem using 8 and 15",false),undefined);
+for (const topic of ["Teach me Python loops","Explain photosynthesis","Teach me Bayes theorem","Teach me Pythagorean theorem"]) {
+  assert.match(lessonGuidance(topic),/WHY/);
+  assert.equal(needsWalkthrough(topic,"one line",["Just a summary."],[]),true);
+}
+assert.equal(needsWalkthrough("Teach me Bayes theorem","P(A|B) = ...",["a ".repeat(40),"b ".repeat(40),"c ".repeat(40)],[]),true);
+console.log("Theorem proof, examples, progressive cues, broad lessons and short requests passed");

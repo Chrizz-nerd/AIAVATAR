@@ -1,6 +1,6 @@
 import { memoryText, narration, nextLesson, continuationSteps } from "./lib/lessonLanguage";
 import { teachingStyle, getAdaptivePrompt, getAdaptiveStreamPrompt } from "../server/prompts/teacherPrompts";
-import { quadraticLesson, needsWalkthrough, readWalkthrough } from "./lib/lessonDepth";
+import { fullLesson, lessonGuidance, pythagorasLesson, quadraticLesson, needsWalkthrough, readWalkthrough } from "./lib/lessonDepth";
 import { lessonPdf } from "./lib/lessonPdf";
 import { boardAt } from "./lib/boardAt";
 import type { Bookmark } from "./hooks/useVoice";
@@ -593,7 +593,8 @@ export default function App() {
 
   const expandLesson = async (topic: string, code: string, notes: string[], speech: string, cues: (BoardCue | undefined)[], id: number) => {
     speech = narration(speech);
-    const original = {speech, cues};
+    const original = {speech, cues, notes, code};
+    const teaching = fullLesson(topic);
     const paragraphs = speech.split(/\n\n+/).filter(Boolean);
     if (!needsWalkthrough(topic, code, paragraphs, cues)) return original;
     try {
@@ -604,14 +605,43 @@ export default function App() {
           topic: "Continue the overview with a step-by-step explanation of the existing lesson. " +
             JSON.stringify({topic, notes, overview: speech, board: code.split("\n").map((line,i) => [i+1,line])}),
           systemPrompt: teachingStyle(selectedTeacher.name, selectedTeacher.id) +
-            'Return JSON {"steps":[{"lastLine":1,"speech":"..."}]}. Give at least two distinct spoken steps. ' +
+            (teaching ? lessonGuidance(topic) +
+              ' Continue the supplied explanation. Preserve its values. Add missing reasoning, worked steps and a check, without reintroducing the topic. ' +
+              'Return JSON {"steps":[{"note":"key point","example":"new board lines","speech":"what to say"}]}. Include a worked example. Use an empty example for theory alone.'
+            : 'Return JSON {"steps":[{"lastLine":1,"speech":"..."}]}. Give at least two distinct spoken steps. ' +
             'Do not repeat the overview. Cover all numbered board lines in order, one transformation at a time. ' +
-            'lastLine is the inclusive one-based ending line for each step. Finish at the final line. If no board, explain the reasoning in stages.'
+            'lastLine is the inclusive one-based ending line for each step. Finish at the final line. If no board, explain the reasoning in stages.')
         })
       });
       if (!response.ok) throw Error("Expansion unavailable");
-      const expansion = readWalkthrough((await response.json()).steps, code, notes.length);
+      const steps = (await response.json()).steps;
+      if (teaching) {
+        const extra = continuationSteps(steps);
+        if (!extra) throw Error("Missing worked steps");
+        const sequence = new LessonSequence();
+        const allNotes = [...notes];
+        if (code) sequence.addExample(code);
+        paragraphs.forEach((paragraph, i) => {
+          sequence.narrate(paragraph, "", cues[i]?.note ?? Math.min(i,notes.length - 1));
+        });
+        // Keep the original timing when its cues already cover the board.
+        if (code && cues.some(c => c?.last === code.split("\n").length - 1)) {
+          paragraphs.forEach((_, i) => { sequence.cues[i] = cues[i]; });
+        }
+        for (const step of extra) {
+          if (speech.includes(step.speech)) continue;
+          if (step.example && !code.includes(step.example)) sequence.addExample(step.example);
+          allNotes.push(step.note);
+          sequence.narrate(step.speech, "", allNotes.length - 1);
+        }
+        if (allNotes.length === notes.length) throw Error("Repeated overview");
+        const allCode = sequence.examples.join("\n");
+        if (isValidSession(id) && needsWalkthrough(topic, allCode, sequence.paragraphs, sequence.cues)) incomplete.current = true;
+        return {speech:sequence.paragraphs.join("\n\n"), cues:sequence.cues, notes:allNotes, code:allCode};
+      }
+      const expansion = readWalkthrough(steps, code, notes.length);
       if (expansion && expansion.paragraphs.every(p => !speech.includes(p))) return {
+        code, notes,
         speech: [...paragraphs, ...expansion.paragraphs.map(narration)].join("\n\n"),
         cues: [...paragraphs.map(() => ({first:-1, last:-1, note:0})), ...expansion.cues]
       };
@@ -637,7 +667,7 @@ export default function App() {
         body: JSON.stringify({
           topic: follow?.request ?? topicToTeach,
           conversationHistory: history,
-          systemPrompt: getAdaptivePrompt(selectedTeacher.name, selectedTeacher.id)
+          systemPrompt: getAdaptivePrompt(selectedTeacher.name, selectedTeacher.id) + lessonGuidance(topicToTeach)
         })
       });
 
@@ -692,8 +722,8 @@ export default function App() {
       if (!finalSpeech.trim()) throw new Error("Missing fallback narration");
       setBoardCues(aligned.cues);
       setLessonText(finalSpeech);
-      setBlackboardNotes(finalNotes);
-      setBoardCode(finalCode);
+      setBlackboardNotes(aligned.notes);
+      setBoardCode(aligned.code);
 
       const paragraphs = finalSpeech
         .split(/\n\n+/)
@@ -706,7 +736,7 @@ export default function App() {
       setIsLectureActive(true);
       playParagraphSequence(paragraphs, 0, selectedTeacher);
 
-      remember(follow?.topic ?? topicToTeach, finalSpeech, finalCode);
+      remember(follow?.topic ?? topicToTeach, finalSpeech, aligned.code);
 
     } catch (err) {
       console.error("Synchronous fallback teach error:", err);
@@ -802,7 +832,8 @@ export default function App() {
       }
     }
 
-    const guided = quadraticLesson(topicToTeach, selectedTeacher.id === "charles");
+    const strict = selectedTeacher.id === "charles";
+    const guided = pythagorasLesson(topicToTeach, strict) ?? quadraticLesson(topicToTeach, strict);
     if (guided) {
       const speech = guided.paragraphs.join("\n\n");
       setBlackboardNotes(guided.notes);
@@ -847,7 +878,7 @@ export default function App() {
         body: JSON.stringify({
           topic: follow?.request ?? topicToTeach,
           conversationHistory: history,
-          systemPrompt: getAdaptiveStreamPrompt(selectedTeacher.name, selectedTeacher.id)
+          systemPrompt: getAdaptiveStreamPrompt(selectedTeacher.name, selectedTeacher.id) + lessonGuidance(topicToTeach)
         })
       });
 
@@ -1134,12 +1165,12 @@ export default function App() {
 
         if (finalSpeech) setLessonText(finalSpeech);
         setBlackboardNotes(
-          finalNotes.length > 0
-            ? finalNotes
+          expanded.notes.length > 0
+            ? expanded.notes
             : ["Ready! Ask any question below.", "We can explore math, coding, or science step-by-step."]
         );
         setBoardCode(
-          finalCode
+          expanded.code
         );
 
         const paragraphs = finalSpeech
@@ -1155,7 +1186,7 @@ export default function App() {
         }
 
         if (finalSpeech) {
-          remember(follow?.topic ?? topicToTeach, finalSpeech, finalCode);
+          remember(follow?.topic ?? topicToTeach, finalSpeech, expanded.code);
         }
       } else if (jsonPayloadBuffer && isValidSession(currentSessionId)) {
         try {
@@ -1207,8 +1238,8 @@ export default function App() {
           if (!finalSpeech.trim()) throw new Error("Missing narration");
           setBoardCues(aligned.cues);
           setLessonText(finalSpeech);
-          setBlackboardNotes(finalNotes);
-          setBoardCode(finalCode);
+          setBlackboardNotes(aligned.notes);
+          setBoardCode(aligned.code);
 
           const paragraphs = finalSpeech
             .split(/\n\n+/)
@@ -1222,7 +1253,7 @@ export default function App() {
           playParagraphSequence(paragraphs, 0, selectedTeacher);
 
           // Persist clean conversation history bounds
-          remember(follow?.topic ?? topicToTeach, finalSpeech, finalCode);
+          remember(follow?.topic ?? topicToTeach, finalSpeech, aligned.code);
 
         } catch (err) {
           throw new Error("Incomplete lesson JSON", { cause: err });
