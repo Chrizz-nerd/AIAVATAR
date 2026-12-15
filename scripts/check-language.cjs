@@ -29,3 +29,11 @@ assert.equal(narration("\\(3^2 + 2\\times3\\times4 + 4^2 = 9 + 24 + 16 = 49\\)")
 assert.equal(narration("\\(2\times3\\)"),"2 times 3");
 assert.equal(narration("C++ and A+ grades"),"C++ and A+ grades");
 console.log("Follow-up context, incomplete steps, board code and math narration passed");
+
+const expanded = continuationSteps([
+  {note:"Show the outputs", example:'[[1,"glucose"],[2,"oxygen"]]',speech:"Plants make sugar and release oxygen. We can test this."},
+  {note:"A list of pairs",example:'[[1,"apple"]]',speech:"The first item is a pair."}
+]);
+assert.equal(expanded[0].note,"Plants make sugar and release oxygen.");
+assert.equal(expanded[0].example,"glucose\noxygen");
+assert.equal(expanded[1].example,'[[1,"apple"]]');

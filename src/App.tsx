@@ -602,11 +602,11 @@ export default function App() {
         body: JSON.stringify({
           conversationHistory: history,
           topic: "Continue the overview with a step-by-step explanation of the existing lesson. " +
-            JSON.stringify({topic, notes, overview: speech, board: code.split("\n").map((line,i) => [i+1,line])}),
+            JSON.stringify({topic, notes, overview: speech, board: code}),
           systemPrompt: teachingStyle(selectedTeacher.name, selectedTeacher.id) +
             lessonGuidance(topic) +
               ' Continue the supplied explanation. Preserve its values. Add missing reasoning, worked steps and a check, without reintroducing the topic. ' +
-              'Return JSON {"steps":[{"note":"key point","example":"new board lines","speech":"what to say"}]}. Include a worked example. Use an empty example for theory alone.'
+              'Return JSON {"steps":[{"note":"key point","example":"new board lines","speech":"what to say"}]}. Each note states what the student learned. Never give stage directions. Each example is plain display text without line numbers or JSON wrappers. Include a worked example. Use an empty example for theory alone.'
         })
       });
       if (!response.ok) throw Error("Expansion unavailable");

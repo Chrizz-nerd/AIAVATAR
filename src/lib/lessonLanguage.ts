@@ -66,7 +66,19 @@ export function continuationSteps(value: unknown) {
     if (typeof item?.note !== "string" || !item.note.trim() || typeof item.speech !== "string") return;
     const speech = narration(item.speech).replace(/\s+/g, " ");
     if (!speech || steps.some(s => s.speech === speech)) return;
-    steps.push({note:item.note.trim(), example:typeof item.example === "string" ? item.example.trim() : "", speech});
+    const label = item.note.trim();
+    const instruction = /^(?:define|show|explain|describe|state|introduce|locate|summari[sz]e|demonstrate)\b/i.test(label);
+    const note = instruction ? speech.split(/(?<=[.!?])\s+/)[0] : label;
+    let example = typeof item.example === "string" ? item.example.trim() : "";
+    if (instruction && example.startsWith("[[")) {
+      try {
+        const rows = JSON.parse(example);
+        if (Array.isArray(rows) && rows.every((r,i) => Array.isArray(r) && r.length === 2 && r[0] === i+1 && typeof r[1] === "string")) {
+          example = rows.map(r => r[1]).join("\n");
+        }
+      } catch { /* Keep ordinary source text intact. */ }
+    }
+    steps.push({note, example, speech});
   }
   if (steps.some(step => step.example)) return steps;
 }
