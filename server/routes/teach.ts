@@ -230,10 +230,32 @@ teachRouter.post("/lesson", async (req: Request, res: Response) => {
     m && ["user","assistant"].includes(m.role) && typeof m.content==="string") : [];
   const follow = nextLesson(topic,history);
   const messages = buildLessonContents(history, follow?.request ?? topic);
+  const controller = new AbortController();
+  res.on("close", () => { if (!res.writableEnded) controller.abort(); });
+  const streaming = req.get("accept") === "application/x-ndjson";
+  const send = (event: unknown) => {
+    if (!res.headersSent) {
+      res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+      res.setHeader("X-Accel-Buffering", "no");
+    }
+    res.write(JSON.stringify(event) + "\n");
+  };
   try {
-    const result = await makeLesson(follow?.topic ?? topic,teacherId,messages,!!follow);
-    return res.json(result);
+    const result = await makeLesson(follow?.topic ?? topic,teacherId,messages,!!follow,{
+      signal: controller.signal,
+      onStep: streaming ? step => send({step}) : undefined
+    });
+    if (controller.signal.aborted) return;
+    if (!streaming) return res.json(result);
+    send({done:true, steps:result.steps});
+    return res.end();
   } catch (error) {
+    if (controller.signal.aborted) return;
+    if (res.headersSent) {
+      const limit = error instanceof ProviderFailure && error.status === 429 ? error : undefined;
+      send({failed:true, daily:limit?.daily, retryAfter:limit?.retryAfter});
+      return res.end();
+    }
     if (error instanceof ProviderFailure) {
       if (error.status===429) {
         if (error.retryAfter) res.setHeader("Retry-After",String(error.retryAfter));

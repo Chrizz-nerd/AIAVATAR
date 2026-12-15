@@ -44,6 +44,19 @@ const server=app.listen(0,"127.0.0.1",async()=>{
   return request("http://127.0.0.1:"+server.address().port+"/api/lesson",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({topic,teacherId,conversationHistory:history})});
  };
  try {
+  delete process.env.LESSON_AI_REVIEW;
+  for (const teacher of ["sophia","charles"]) {
+    queue=[{steps:correct}];
+    const lesson=await (await post(teacher)).json();
+    assert.deepEqual(lesson.steps,correct);
+    assert.equal(lesson.reviewed,false);
+    assert.equal(calls.length,1);
+  }
+  queue=[{steps:correct.slice(0,1)},{steps:correct}];
+  assert.equal((await post("charles")).status,200);
+  assert.equal(calls.length,2);
+  assert.match(calls[1].messages[0].content,/Previous attempt/);
+  process.env.LESSON_AI_REVIEW="true";
   for (const teacher of ["sophia","charles"]) {
     queue=[{steps:correct.slice(0,1)},{steps:correct},{ok:true}];
     const lesson=await (await post(teacher,"Teach force in under 150 words")).json();

@@ -106,7 +106,7 @@ async function fetchOpenRouter(
   return response;
 }
 
-function parseJsonResponse(content: string): any {
+export function parseJsonResponse(content: string): any {
   let cleaned = content.trim();
   if (cleaned.startsWith("```")) {
     cleaned = cleaned.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
@@ -141,9 +141,10 @@ export async function generateOpenRouterCompletion(
 export async function* generateOpenRouterStream(
   messages: any[],
   systemInstruction?: string,
-  jsonMode: boolean = false
+  jsonMode: boolean = false,
+  options: RequestOptions = {}
 ): AsyncGenerator<string, void, unknown> {
-  const response = await fetchOpenRouter(messages, systemInstruction, jsonMode, true);
+  const response = await fetchOpenRouter(messages, systemInstruction, jsonMode, true, options);
   const reader = response.body?.getReader();
 
   if (!reader) {

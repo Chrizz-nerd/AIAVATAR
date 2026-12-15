@@ -1,3 +1,4 @@
+import { lessonEvents, type LessonStep } from "./lib/lessonEvents";
 import { memoryText, narration, nextLesson } from "./lib/lessonLanguage";
 import { lessonPdf } from "./lib/lessonPdf";
 import { boardAt } from "./lib/boardAt";
@@ -52,8 +53,10 @@ export default function App() {
       {role: "user", content: question.slice(0, 1500)}, {role: "assistant", content}]);
   };
 
+  const playback = useRef<{paragraphs:string[]; pending:boolean; paused?:boolean; restart?:boolean; wake?:()=>void}>({paragraphs:[], pending:false});
   const requestController = useRef<AbortController | null>(null);
-  const [lessonNotice, setLessonNotice] = useState("");
+  useEffect(() => () => { requestController.current?.abort(); session.current++; }, []);
+  const [quotaExhausted, setQuotaExhausted] = useState(false);
   const [retryTopic, setRetryTopic] = useState("");
   const [retrySeconds, setRetrySeconds] = useState(0);
   useEffect(() => {
@@ -129,7 +132,7 @@ export default function App() {
 
   const {
     isSpeaking,
-    speakServerTTS,
+    speakServerTTS, preloadVoice,
     stopSpeech,
     speechError,
     bookmark, resumeAudio, pauseSpeech, resumeSpeech, activeSentence
@@ -311,6 +314,7 @@ export default function App() {
 
   const interruptLesson = () => {
     requestController.current?.abort();
+    playback.current = {paragraphs:[], pending:false};
     session.current++;
     stopSpeech();
   };
@@ -328,7 +332,7 @@ export default function App() {
     setPreparing(false);
     setShowAll(false);
     setOutcome("Ready");
-    if (!retrySeconds) setLessonNotice("");
+    if (!retrySeconds) setQuotaExhausted(false);
     setRetryTopic("");
     setCurrentTopic("");
     quizRequest.current++;
@@ -361,6 +365,8 @@ export default function App() {
   }, [selectedTeacher]);
 
   const playParagraphSequence = (paragraphsList: string[], index: number, teacher: Teacher, from?: Bookmark) => {
+    const queue = playback.current;
+    queue.paused = queue.restart = false;
     setPreparing(false);
     if (!from) setProgress(0);
     if (index >= paragraphsList.length) {
@@ -374,13 +380,13 @@ export default function App() {
     setIsPaused(false);
 
     const onParaComplete = () => {
-      if (isInterruptedRef.current) {
-        return;
-      }
-
+      if (queue !== playback.current || isInterruptedRef.current) return;
       const nextIndex = index + 1;
-      if (nextIndex < paragraphsList.length) {
-        playParagraphSequence(paragraphsList, nextIndex, teacher);
+      const available = queue.paragraphs.length ? queue.paragraphs : paragraphsList;
+      if (nextIndex < available.length) {
+        playParagraphSequence(available, nextIndex, teacher);
+      } else if (queue.pending) {
+        queue.wake = onParaComplete;
       } else {
         endListening();
         setOutcome("Lecture completed");
@@ -396,7 +402,8 @@ export default function App() {
     interruption.current = bookmark();
     setIsPaused(false);
     isInterruptedRef.current = true;
-    interruptLesson();
+    playback.current.wake = undefined;
+    stopSpeech();
     setIsLectureActive(false);
     setIsDoubtActive(true);
     setDoubtText("");
@@ -488,7 +495,9 @@ export default function App() {
     setIsLectureActive(true);
     setIsPaused(false);
 
-    playParagraphSequence(lectureParagraphs, currentParaIndex, selectedTeacher, interruption.current);
+    const queue = playback.current;
+    playParagraphSequence(queue.paragraphs.length ? queue.paragraphs : lectureParagraphs,
+      queue.restart ? 0 : currentParaIndex, selectedTeacher, queue.restart ? undefined : interruption.current);
     interruption.current = undefined;
   };
 
@@ -548,52 +557,87 @@ export default function App() {
     setIsLoading(true);
     setPreparing(true);
     setRetryTopic("");
-    setLessonNotice("");
+    setQuotaExhausted(false);
     const follow = nextLesson(topic,history);
-    let failure = "The connection was interrupted. Please retry.";
+    const subject = follow?.topic ?? topic;
+    let received: LessonStep[] = [];
+
     try {
       const res = await fetch("/api/lesson", {
-        method:"POST", headers:{"Content-Type":"application/json"}, signal:controller.signal,
+        method:"POST", headers:{"Content-Type":"application/json", Accept:"application/x-ndjson"}, signal:controller.signal,
         body: JSON.stringify({topic,teacherId:selectedTeacher.id,conversationHistory:history})
       });
-      const data = await res.json();
       if (!isValidSession(id)) return;
       if (!res.ok) {
+        const data = await res.json();
+        if (!isValidSession(id)) return;
         if (res.status === 429 && !data.daily) setRetrySeconds(Math.max(1, Number(res.headers.get("Retry-After")) || 60));
-        if (typeof data.error === "string") failure=data.error;
+        setQuotaExhausted(res.status === 429 && data.daily === true);
         throw Error("Unavailable lesson");
       }
-      if (!Array.isArray(data.steps) || !data.steps.length) throw Error("Missing steps");
-      const sequence = new LessonSequence();
-      const notes: string[] = [];
-      for (const step of data.steps) {
-        if (!step.speech?.trim() || !step.note?.trim()) throw Error("Incomplete step");
-        if (step.example) sequence.addExample(step.example);
-        notes.push(step.note);
-        sequence.narrate(step.speech, "", notes.length - 1);
+      for await (const event of lessonEvents(res)) {
+        if (!isValidSession(id)) return;
+        if (event.failed) {
+          if (event.daily) setQuotaExhausted(true);
+          else if (event.retryAfter !== undefined) setRetrySeconds(event.retryAfter || 60);
+          throw Error("Interrupted lesson");
+        }
+        const steps = event.done ? event.steps : event.step && [...received,event.step];
+        if (!Array.isArray(steps) || !steps.length) throw Error("Missing steps");
+        const sequence = new LessonSequence();
+        const notes: string[] = [];
+        for (const step of steps) {
+          if (!step.speech?.trim() || !step.note?.trim()) throw Error("Incomplete step");
+          if (step.example) sequence.addExample(step.example);
+          notes.push(step.note);
+          sequence.narrate(step.speech, "", notes.length - 1);
+        }
+        // A repaired lesson can replace an already spoken draft.
+        const replaced = received.some((step,i) => step.speech !== steps[i]?.speech ||
+          step.note !== steps[i]?.note || step.example !== steps[i]?.example);
+        const start = !received.length || replaced;
+        const deferRestart = replaced && (playback.current.paused || isInterruptedRef.current);
+        if (start) playback.current = {paragraphs:[],pending:true,restart:deferRestart};
+        const queue = playback.current;
+        queue.paragraphs = sequence.paragraphs;
+        queue.pending = !event.done;
+        const speech = sequence.paragraphs.join("\n\n");
+        const code = sequence.examples.join("\n");
+        setCurrentTopic(subject);
+        setBlackboardNotes(notes);
+        setBoardCode(code);
+        setBoardCues(sequence.cues);
+        setLectureParagraphs(sequence.paragraphs);
+        setLessonText(speech);
+        if (event.done) remember(subject, speech, code);
+        if (deferRestart) {
+          setCurrentParaIndex(0);
+          setProgress(0);
+          if (!isInterruptedRef.current) stopSpeech();
+        } else if (start) {
+          isInterruptedRef.current = false;
+          setIsLectureActive(true);
+          playParagraphSequence(sequence.paragraphs,0,selectedTeacher);
+        } else if (queue.wake) {
+          const wake = queue.wake;
+          queue.wake = undefined;
+          wake();
+        } else if (event.step) {
+          void preloadVoice(event.step.speech, selectedTeacher.id);
+        }
+        received = steps;
       }
-      // Replace the previous lesson only once all parts of the new one are usable.
-      const speech = sequence.paragraphs.join("\n\n");
-      const code = sequence.examples.join("\n");
-      const subject = follow?.topic ?? topic;
-      setCurrentTopic(subject);
-      setBlackboardNotes(notes);
-      setBoardCode(code);
-      setBoardCues(sequence.cues);
-      setLectureParagraphs(sequence.paragraphs);
-      setLessonText(speech);
-      if (!data.reviewed && sequence.paragraphs.length > 1)
-        setLessonNotice("The extra AI review was unavailable. Double-check important details.");
-      remember(subject, speech, code);
-      isInterruptedRef.current = false;
-      setIsLectureActive(true);
-      playParagraphSequence(sequence.paragraphs,0,selectedTeacher);
     } catch {
       if (!isValidSession(id)) return;
+      if (received.length) {
+        playback.current.pending = false;
+        playback.current.wake = undefined;
+        if (!isInterruptedRef.current) stopSpeech();
+        setIsLectureActive(false);
+        setIsPaused(false);
+      }
       setRetryTopic(topic);
       setOutcome("Generation failed");
-      setLessonNotice((controller.signal.aborted ? "The request timed out." : failure) +
-        (currentTopic ? " Your previous lesson is still available." : ""));
     } finally {
       clearTimeout(timeout);
       if (isValidSession(id)) {
@@ -730,7 +774,7 @@ export default function App() {
                 <span role="status" className="rounded-full bg-emerald-900 px-3 py-1 text-xs font-semibold text-emerald-100">
                   {status}
                 </span>
-                {lessonNotice && <span role="status" className="text-sm text-amber-200">{lessonNotice}</span>}
+                {quotaExhausted && <span role="status" className="text-sm text-amber-200">Daily quota exhausted. Try again after it resets.</span>}
                 {retrySeconds > 0 && !retryTopic && <span className="text-amber-200">Try again in {retrySeconds}s</span>}
                 {retryTopic && !preparing && (
                   <button type="button" disabled={retrySeconds>0} className="rounded-full bg-amber-200 px-3 py-1 text-xs font-bold text-emerald-950 disabled:opacity-60" onClick={() => triggerTeachSession(retryTopic)}>
@@ -1292,7 +1336,7 @@ export default function App() {
               </button>
             )}
             {/* LESSON CONTROL BUTTONS */}
-            {lessonText && (
+            {(lessonText || preparing) && (
               <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[11px] text-slate-400 font-mono">Lecture Controls:</span>
@@ -1305,7 +1349,7 @@ export default function App() {
                       setIsDoubtActive(false);
                       playParagraphSequence(lectureParagraphs, 0, selectedTeacher);
                     }}
-                    disabled={preparing || isSpeaking || isDoubtActive || !lectureParagraphs.length}
+                    disabled={isLoading || isSpeaking || isDoubtActive || !lectureParagraphs.length}
                     className="p-1 px-3 text-[10px] font-bold bg-indigo-50 text-indigo-600 border border-indigo-200 rounded-md hover:bg-indigo-100 disabled:opacity-50 transition flex items-center gap-1"
                   >
                     <Play className="w-3 h-3" /> Replay Whole Lesson
@@ -1314,10 +1358,11 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       endListening();
+                      playback.current.paused = true;
                       pauseSpeech();
                       setIsPaused(true);
                     }}
-                    disabled={isPaused || !!speechError || !isLectureActive || isDoubtActive}
+                    disabled={isPaused || !isSpeaking || !!speechError || !isLectureActive || isDoubtActive}
                     className="p-1 px-3 text-[10px] font-bold bg-rose-50 text-rose-600 border border-rose-200 rounded-md hover:bg-rose-100 disabled:opacity-50 transition flex items-center gap-1"
                   >
                     Pause
@@ -1342,7 +1387,10 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
-                        resumeSpeech();
+                        const queue = playback.current;
+                        queue.paused = false;
+                        if (queue.restart) playParagraphSequence(queue.paragraphs, 0, selectedTeacher);
+                        else resumeSpeech();
                         setIsPaused(false);
                       }}
                       className="p-1 px-3 text-[10px] font-bold bg-emerald-50 text-emerald-600 border border-emerald-200 rounded-md hover:bg-emerald-100 transition flex items-center gap-1 animate-pulse"
@@ -1366,13 +1414,8 @@ export default function App() {
 
       {/* 3. FOOTER */}
       <footer className="h-12 border-t border-slate-200 bg-white px-8 flex items-center justify-between shrink-0 select-none z-10 text-[10px] text-slate-400 font-mono">
-        <div className="flex gap-6 uppercase tracking-[0.1em]">
-          <span>Applet ID: Active</span>
-          <span>Engine: OpenRouter API Full-Stack</span>
-          <span>Mode: Multimodal</span>
-        </div>
         <div>
-          &copy; {new Date().getFullYear()} PersonaLearn AI Classroom • Dev Sandbox
+          &copy; {new Date().getFullYear()} PersonaLearn AI Classroom
         </div>
       </footer>
     </div>
