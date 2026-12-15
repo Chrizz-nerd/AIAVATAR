@@ -1,3 +1,4 @@
+import { memoryText, narration, nextLesson, continuationSteps } from "./lib/lessonLanguage";
 import { teachingStyle, getAdaptivePrompt, getAdaptiveStreamPrompt } from "../server/prompts/teacherPrompts";
 import { quadraticLesson, needsWalkthrough, readWalkthrough } from "./lib/lessonDepth";
 import { lessonPdf } from "./lib/lessonPdf";
@@ -115,7 +116,7 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [history, setHistory] = useState<{role: "user" | "assistant"; content: string}[]>([]);
   const remember = (question: string, answer: string, example = "") => {
-    const content = answer.slice(0, 4000) + (example ? "\nBoard example:\n" + example.slice(0, 2000) : "");
+    const content = memoryText(answer, example);
     setHistory(previous => [...previous.slice(-6),
       {role: "user", content: question.slice(0, 1500)}, {role: "assistant", content}]);
   };
@@ -514,6 +515,7 @@ export default function App() {
         responseText = "I apologize, but I could not formulate a clear response. Let's try again.";
       }
 
+      responseText = narration(responseText);
       setDoubtAnswer(responseText);
 
       // Set conversation log
@@ -590,6 +592,7 @@ export default function App() {
   };
 
   const expandLesson = async (topic: string, code: string, notes: string[], speech: string, cues: (BoardCue | undefined)[], id: number) => {
+    speech = narration(speech);
     const original = {speech, cues};
     const paragraphs = speech.split(/\n\n+/).filter(Boolean);
     if (!needsWalkthrough(topic, code, paragraphs, cues)) return original;
@@ -597,6 +600,7 @@ export default function App() {
       const response = await fetch("/api/teach", {
         method: "POST", headers: {"Content-Type":"application/json"}, signal: AbortSignal.timeout(25000),
         body: JSON.stringify({
+          conversationHistory: history,
           topic: "Continue the overview with a step-by-step explanation of the existing lesson. " +
             JSON.stringify({topic, notes, overview: speech, board: code.split("\n").map((line,i) => [i+1,line])}),
           systemPrompt: teachingStyle(selectedTeacher.name, selectedTeacher.id) +
@@ -608,7 +612,7 @@ export default function App() {
       if (!response.ok) throw Error("Expansion unavailable");
       const expansion = readWalkthrough((await response.json()).steps, code, notes.length);
       if (expansion && expansion.paragraphs.every(p => !speech.includes(p))) return {
-        speech: [...paragraphs, ...expansion.paragraphs].join("\n\n"),
+        speech: [...paragraphs, ...expansion.paragraphs.map(narration)].join("\n\n"),
         cues: [...paragraphs.map(() => ({first:-1, last:-1, note:0})), ...expansion.cues]
       };
     } catch (error) {
@@ -620,6 +624,7 @@ export default function App() {
 
   const triggerSynchronousFetch = async (topicToTeach: string, sessionId: number) => {
     if (!isValidSession(sessionId)) return;
+    const follow = nextLesson(topicToTeach, history);
 
     try {
       setIsLoading(true);
@@ -630,7 +635,7 @@ export default function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          topic: topicToTeach,
+          topic: follow?.request ?? topicToTeach,
           conversationHistory: history,
           systemPrompt: getAdaptivePrompt(selectedTeacher.name, selectedTeacher.id)
         })
@@ -680,7 +685,7 @@ export default function App() {
       }
 
       finalCode = normalizeExample(finalCode);
-      const initial = alignBoard(finalSpeech, finalCode, finalPayload.boardSteps);
+      const initial = alignBoard(narration(finalSpeech), finalCode, finalPayload.boardSteps);
       const aligned = await expandLesson(topicToTeach, finalCode, finalNotes, initial.speech, initial.cues, sessionId);
       if (!isValidSession(sessionId)) return;
       finalSpeech = aligned.speech;
@@ -701,7 +706,7 @@ export default function App() {
       setIsLectureActive(true);
       playParagraphSequence(paragraphs, 0, selectedTeacher);
 
-      remember(topicToTeach, finalSpeech, finalCode);
+      remember(follow?.topic ?? topicToTeach, finalSpeech, finalCode);
 
     } catch (err) {
       console.error("Synchronous fallback teach error:", err);
@@ -742,7 +747,8 @@ export default function App() {
     setIsDoubtActive(false);
     setIsDoubtLoading(false);
     incomplete.current = false;
-    setCurrentTopic(topicToTeach);
+    const follow = nextLesson(topicToTeach, history);
+    setCurrentTopic(follow?.topic ?? topicToTeach);
     setBoardCues([]);
     setLessonText("");
     setLectureParagraphs([]);
@@ -753,6 +759,48 @@ export default function App() {
     // Reset progressive parsing deduplication caches
     prevNotesStrRef.current = "";
     prevCodeRef.current = "";
+
+    // A short acceptance refers to a specific offer. Ask for complete, aligned
+    // steps, and fall through to ordinary streaming if the provider omits them.
+    if (follow) {
+      let steps: ReturnType<typeof continuationSteps>;
+      try {
+        const response = await fetch("/api/teach", {
+          method: "POST", headers: {"Content-Type":"application/json"}, signal: AbortSignal.timeout(25000),
+          body: JSON.stringify({
+            topic: follow.request, conversationHistory: history,
+            systemPrompt: teachingStyle(selectedTeacher.name, selectedTeacher.id) +
+              'Return only JSON {"steps":[{"note":"concept","example":"board text","speech":"spoken explanation"}]}. ' +
+              'Give 2 to 4 distinct steps covering the accepted suggestion. Include a concrete example on the board in at least one step. ' +
+              'Walk through the example and explain the actual output in speech. Use an empty example string for theory alone.'
+          })
+        });
+        if (response.ok) steps = continuationSteps((await response.json()).steps);
+      } catch (error) {
+        console.warn("Retrying the suggested lesson as a stream", error);
+      }
+      if (!isValidSession(currentSessionId)) return;
+      if (steps) {
+        const lesson = new LessonSequence();
+        steps.forEach(({example,speech}, index) => {
+          if (example) lesson.addExample(example);
+          lesson.narrate(speech, "", index);
+        });
+        const speech = lesson.paragraphs.join("\n\n");
+        const code = lesson.examples.join("\n");
+        setBlackboardNotes(steps.map(step => step.note));
+        setBoardCode(code);
+        setBoardCues(lesson.cues);
+        setLectureParagraphs(lesson.paragraphs);
+        setLessonText(speech);
+        remember(follow.topic, speech, code);
+        setIsLoading(false);
+        isInterruptedRef.current = false;
+        setIsLectureActive(true);
+        playParagraphSequence(lesson.paragraphs, 0, selectedTeacher);
+        return;
+      }
+    }
 
     const guided = quadraticLesson(topicToTeach, selectedTeacher.id === "charles");
     if (guided) {
@@ -797,7 +845,7 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         signal: abortController.signal,
         body: JSON.stringify({
-          topic: topicToTeach,
+          topic: follow?.request ?? topicToTeach,
           conversationHistory: history,
           systemPrompt: getAdaptiveStreamPrompt(selectedTeacher.name, selectedTeacher.id)
         })
@@ -862,7 +910,7 @@ export default function App() {
           }
 
           if (obj.type === "speech" && (obj.text || obj.walkthrough)) {
-            const paraText = sequence.narrate(String(obj.text || ""), obj.walkthrough, ndjsonNotes.length - 1);
+            const paraText = sequence.narrate(narration(String(obj.text || "")), typeof obj.walkthrough === "string" ? narration(obj.walkthrough) : "", ndjsonNotes.length - 1);
             if (paraText) {
               const combinedSpeech = ndjsonSpeechChunks.join("\n\n");
               setLessonText(combinedSpeech);
@@ -956,9 +1004,9 @@ export default function App() {
                   if (now - lastTextUpdateMs > 60) {
                     lastTextUpdateMs = now;
                     if (partial.type === "speech") {
-                      const liveSpeech = [...ndjsonSpeechChunks, partial.text].join("\n\n");
+                      const liveSpeech = [...ndjsonSpeechChunks, narration(partial.text)].join("\n\n");
                       setLessonText(liveSpeech);
-                      setLectureParagraphs([...ndjsonSpeechChunks, partial.text]);
+                      setLectureParagraphs([...ndjsonSpeechChunks, narration(partial.text)]);
                     } else if (partial.type === "code") {
                       const liveCode = [...ndjsonCodeChunks, normalizeExample(partial.text)].join("\n");
                       setBoardCode(liveCode);
@@ -972,7 +1020,7 @@ export default function App() {
 
               // Legacy single-JSON progressive fallback if model hasn't emitted NDJSON lines
               if (!parsedAnyNdjson) {
-                const currentSpeechText = extractSpeech(jsonPayloadBuffer);
+                const currentSpeechText = narration(extractSpeech(jsonPayloadBuffer) || "");
                 if (currentSpeechText) {
                   const now = Date.now();
                   if (now - lastTextUpdateMs > 60) {
@@ -1039,6 +1087,7 @@ export default function App() {
         });
 
         const missing = sequence.missingNotes(ndjsonNotes);
+        if (follow && ndjsonSpeechChunks.length < 2) interrupted = true;
         const beforeRecovery = sequence.paragraphs.length;
         if (missing.length || interrupted || streamKeyExhausted) {
           try {
@@ -1046,7 +1095,7 @@ export default function App() {
               method: "POST", headers: {"Content-Type": "application/json"},
               signal: AbortSignal.timeout(25000),
               body: JSON.stringify({
-                topic: topicToTeach,
+                topic: follow?.request ?? topicToTeach,
                 conversationHistory: history,
                 systemPrompt: teachingStyle(selectedTeacher.name, selectedTeacher.id)
                   + 'Continue this existing lesson. Return JSON {"speech":"..."} with ONLY the missing spoken explanations or unfinished conclusion. Explain the outstanding board examples using their actual values. Do not repeat completed narration or rewrite the board. Lesson data: '
@@ -1057,7 +1106,7 @@ export default function App() {
             if (!response.ok) throw new Error("Continuation unavailable");
             const extra = (await response.json()).speech;
             if (typeof extra === "string" && extra.trim() && !ndjsonSpeechChunks.join(" ").includes(extra.trim())) {
-              sequence.narrate(extra, "", missing[0] ?? ndjsonNotes.length - 1);
+              sequence.narrate(narration(extra), "", missing[0] ?? ndjsonNotes.length - 1);
             }
           } catch (error) {
             console.warn("Keeping original lesson after continuation failed", error);
@@ -1068,7 +1117,7 @@ export default function App() {
           if (missing.length || interrupted || streamKeyExhausted) incomplete.current = true;
           for (const index of missing) {
             const note = ndjsonNotes[index];
-            if (note && !sequence.paragraphs.join(" ").includes(note)) sequence.narrate(note, "", index);
+            if (note && !sequence.paragraphs.join(" ").includes(note)) sequence.narrate(narration(note), "", index);
           }
         }
         if (!sequence.paragraphs.length) {
@@ -1090,7 +1139,7 @@ export default function App() {
             : ["Ready! Ask any question below.", "We can explore math, coding, or science step-by-step."]
         );
         setBoardCode(
-          finalCode || "Ready! Type a topic, math problem, or coding question below."
+          finalCode
         );
 
         const paragraphs = finalSpeech
@@ -1106,7 +1155,7 @@ export default function App() {
         }
 
         if (finalSpeech) {
-          remember(topicToTeach, finalSpeech, finalCode);
+          remember(follow?.topic ?? topicToTeach, finalSpeech, finalCode);
         }
       } else if (jsonPayloadBuffer && isValidSession(currentSessionId)) {
         try {
@@ -1151,7 +1200,7 @@ export default function App() {
           }
 
           finalCode = normalizeExample(finalCode);
-          const initial = alignBoard(finalSpeech, finalCode, finalPayload.boardSteps);
+          const initial = alignBoard(narration(finalSpeech), finalCode, finalPayload.boardSteps);
           const aligned = await expandLesson(topicToTeach, finalCode, finalNotes, initial.speech, initial.cues, currentSessionId);
           if (!isValidSession(currentSessionId)) return;
           finalSpeech = aligned.speech;
@@ -1173,7 +1222,7 @@ export default function App() {
           playParagraphSequence(paragraphs, 0, selectedTeacher);
 
           // Persist clean conversation history bounds
-          remember(topicToTeach, finalSpeech, finalCode);
+          remember(follow?.topic ?? topicToTeach, finalSpeech, finalCode);
 
         } catch (err) {
           throw new Error("Incomplete lesson JSON", { cause: err });
