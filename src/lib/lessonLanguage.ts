@@ -59,8 +59,8 @@ export function narration(text: string) {
     .replace(/ {2,}/g," ").trim();
 }
 
-export function continuationSteps(value: unknown) {
-  if (!Array.isArray(value) || value.length < 2 || value.length > 12) return;
+export function continuationSteps(value: unknown, allowPartial = false) {
+  if (!Array.isArray(value) || value.length < (allowPartial ? 1 : 2) || value.length > 12) return;
   const steps: {note: string; example: string; speech: string}[] = [];
   for (const item of value) {
     if (typeof item?.note !== "string" || !item.note.trim() || typeof item.speech !== "string") return;
@@ -80,5 +80,5 @@ export function continuationSteps(value: unknown) {
     }
     steps.push({note, example, speech});
   }
-  if (steps.some(step => step.example)) return steps;
+  if (allowPartial || steps.some(step => step.example)) return steps;
 }

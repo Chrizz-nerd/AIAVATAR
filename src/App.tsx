@@ -1,6 +1,6 @@
 import { memoryText, narration, nextLesson, continuationSteps } from "./lib/lessonLanguage";
 import { teachingStyle, getAdaptivePrompt, getAdaptiveStreamPrompt } from "../server/prompts/teacherPrompts";
-import { lessonGuidance, needsWalkthrough } from "./lib/lessonDepth";
+import { fullLesson, lessonGuidance, needsWalkthrough, recoverParagraphs } from "./lib/lessonDepth";
 import { lessonPdf } from "./lib/lessonPdf";
 import { boardAt } from "./lib/boardAt";
 import type { Bookmark } from "./hooks/useVoice";
@@ -593,6 +593,11 @@ export default function App() {
 
   const expandLesson = async (topic: string, code: string, notes: string[], speech: string, cues: (BoardCue | undefined)[], id: number) => {
     speech = narration(speech);
+    const recovered = recoverParagraphs(topic, speech, notes);
+    if (recovered) {
+      speech = recovered;
+      cues = []; // Use proportional board timing for the recovered paragraphs.
+    }
     const original = {speech, cues, notes, code};
     const paragraphs = speech.split(/\n\n+/).filter(Boolean);
     if (!needsWalkthrough(topic, code, paragraphs, cues)) return original;
@@ -655,7 +660,10 @@ export default function App() {
         body: JSON.stringify({
           topic: follow?.request ?? topicToTeach,
           conversationHistory: history,
-          systemPrompt: getAdaptivePrompt(selectedTeacher.name, selectedTeacher.id) + lessonGuidance(topicToTeach)
+          systemPrompt: fullLesson(topicToTeach)
+            ? teachingStyle(selectedTeacher.name, selectedTeacher.id) + lessonGuidance(topicToTeach) +
+              'Return only JSON {"steps":[{"note":"a fact for the student","example":"plain board text","speech":"spoken explanation"}]}. Give one object per step, including its reasoning. Show the worked example on the board. If clarification is essential return {"speech":"your question"}.'
+            : getAdaptivePrompt(selectedTeacher.name, selectedTeacher.id)
         })
       });
 
@@ -703,7 +711,18 @@ export default function App() {
       }
 
       finalCode = normalizeExample(finalCode);
-      const initial = alignBoard(narration(finalSpeech), finalCode, finalPayload.boardSteps);
+      const structured = continuationSteps(finalPayload.steps, true);
+      let initial = alignBoard(narration(finalSpeech), finalCode, finalPayload.boardSteps);
+      if (structured) {
+        const sequence = new LessonSequence();
+        structured.forEach(({example,speech},i) => {
+          if (example) sequence.addExample(example);
+          sequence.narrate(speech, "", i);
+        });
+        finalCode = sequence.examples.join("\n");
+        finalNotes = structured.map(step => step.note);
+        initial = {speech:sequence.paragraphs.join("\n\n"), cues:sequence.cues};
+      }
       const aligned = await expandLesson(topicToTeach, finalCode, finalNotes, initial.speech, initial.cues, sessionId);
       if (!isValidSession(sessionId)) return;
       finalSpeech = aligned.speech;

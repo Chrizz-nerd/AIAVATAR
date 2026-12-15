@@ -34,3 +34,30 @@ export function needsWalkthrough(topic: string, code: string, paragraphs: string
       (lines < 3 || (cues.some(c => c && c.last - c.first >= 4) && text.split(/\s+/).length < 160))) return true;
   return !lines && /^[\x00-\x7f\u2000-\u206f]*$/.test(text) && !/\b(example|suppose|imagine|consider|instance|say we|let's try|picture|if you|when you|such as|\d+)\b/.test(text);
 }
+
+// Recover section boundaries when a provider flattens a multi-note lesson.
+export function recoverParagraphs(topic: string, speech: string, notes: string[]) {
+  if (!fullLesson(topic) || notes.length < 3 || /\n\n/.test(speech) ||
+      speech.split(/\s+/).length < 75 || typeof Intl.Segmenter !== "function") return;
+  const sentences = Array.from(new Intl.Segmenter(undefined, {granularity:"sentence"}).segment(speech),
+    part => part.segment.trim()).filter(Boolean);
+  const count = Math.min(notes.length, 5);
+  if (sentences.length < count) return;
+  const parts: string[] = [];
+  let start = 0;
+  for (let i=1; i<count; i++) {
+    const terms = String(notes[i]).toLowerCase().match(/[\p{L}\d]{4,}/gu) ?? [];
+    let best = -Infinity, boundary = start + 1;
+    const target = i * sentences.length / count;
+    for (let j=start+1; j<=sentences.length-(count-i); j++) {
+      const sentence = sentences[j].toLowerCase();
+      const shared = terms.filter(term=>sentence.includes(term)).length;
+      const score = shared + Number(/^(first|next|then|finally|for example|to check)\b/.test(sentence)) - Math.abs(target-j)*0.6;
+      if (score > best) { best = score; boundary = j; }
+    }
+    parts.push(sentences.slice(start,boundary).join(" "));
+    start = boundary;
+  }
+  parts.push(sentences.slice(start).join(" "));
+  return parts.join("\n\n");
+}

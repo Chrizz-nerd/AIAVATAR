@@ -37,3 +37,4 @@ const expanded = continuationSteps([
 assert.equal(expanded[0].note,"Plants make sugar and release oxygen.");
 assert.equal(expanded[0].example,"glucose\noxygen");
 assert.equal(expanded[1].example,'[[1,"apple"]]');
+assert.equal(continuationSteps([rust[1]],true)[0].speech,rust[1].speech);

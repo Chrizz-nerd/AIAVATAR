@@ -89,3 +89,10 @@ for (let i=0;i<3;i++) {
   assert.equal(frame.code,work.slice(0,i+1).join("\n"));
 }
 console.log("Cross-subject lessons, follow-ups, brevity, missing work and step timing passed");
+const {recoverParagraphs} = load("lessonDepth");
+const flat = explanation.join(" ");
+const recovered = recoverParagraphs("Solve the equation",flat+" Now try another example on your own and check your result using the same substitution.",explanation);
+assert.equal(recovered.split("\n\n").length,3);
+assert.ok(recovered.replace(/\n\n/g," ").startsWith(flat));
+assert.equal(recoverParagraphs("briefly explain",flat,explanation),undefined);
+assert.equal(recoverParagraphs("Rust","A single sentence.",explanation),undefined);
