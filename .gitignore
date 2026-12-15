@@ -13,3 +13,5 @@ coverage/
 .vscode/
 .idea/
 Thumbs.db
+
+.vercel/

@@ -1,12 +1,11 @@
 // Exercise the real routes without calling an external model.
 const assert = require("node:assert/strict");
-const express = require("express");
+
 require("tsx/cjs");
 process.env.OPENROUTER_API_KEY = "test-only";
-const {teachRouter} = require("../server/routes/teach.ts");
+const app = require("../api/index.ts").default;
 const {getAdaptiveStreamPrompt} = require("../server/prompts/teacherPrompts.ts");
-const app = express();
-app.use(express.json(), teachRouter);
+
 const request = global.fetch;
 let messages;
 global.fetch = async (_, options) => {
@@ -23,7 +22,7 @@ const server = app.listen(0, "127.0.0.1", async () => {
     }));
     conversationHistory[9].content = "Board example:\ntotal = 7";
     for (const path of ["teach", "teach-stream", "clear-doubt"]) {
-      const response = await request("http://127.0.0.1:" + server.address().port + "/" + path, {
+      const response = await request("http://127.0.0.1:" + server.address().port + "/api/" + path, {
         method: "POST", headers: {"Content-Type":"application/json"},
         body: JSON.stringify({
           topic: "Explain running sums", conversationHistory,
@@ -33,7 +32,8 @@ const server = app.listen(0, "127.0.0.1", async () => {
           systemPrompt: path === "teach-stream" ? getAdaptiveStreamPrompt("Charles", "charles") : undefined
         })
       });
-      await response.text();
+      const output = await response.text();
+      if (path === "teach-stream") assert.match(output, /data: \[DONE\]/);
       assert.equal(response.status, 200);
       assert.deepEqual(messages.slice(1,-1), conversationHistory.slice(-8));
       assert.equal(messages[0].role, "system");
@@ -47,6 +47,15 @@ const server = app.listen(0, "127.0.0.1", async () => {
       }
       assert.match(messages[0].content, path === "teach" ? /Sophia/ : /Charles/);
     }
+    const post = (route, data) => request("http://127.0.0.1:" + server.address().port + "/api/" + route, {
+      method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(data)
+    });
+    assert.equal((await post("generate-quiz", {topic:"Addition", boardCode:"2+2"})).status, 200);
+    assert.equal((await post("tts", {text:" "})).status, 400);
+    for (let i = 0; i < 16; i++) assert.equal((await post("teach", {})).status, 400);
+    assert.equal((await post("teach", {})).status, 429);
+    assert.equal((await post("tts", {text:"x".repeat(5001)})).status, 400);
+    console.log("Quiz routing, speech input checks and separate rate limits passed");
     console.log("Teacher selection, recent board history and interruption context passed");
   } finally {
     global.fetch = request;

@@ -1,7 +1,7 @@
 import { Router, Request, Response } from "express";
-import { hasValidOpenRouterKey, generateOpenRouterCompletion, generateOpenRouterStream } from "../services/openrouter";
-import { SpeechQueueService } from "../services/speechQueue";
-import { DEFAULT_SYSTEM_INSTRUCTION, DEFAULT_STREAM_NDJSON_INSTRUCTION, getDoubtSystemInstruction, QUIZ_SYSTEM_INSTRUCTION } from "../prompts/teacherPrompts";
+import { hasValidOpenRouterKey, generateOpenRouterCompletion, generateOpenRouterStream } from "../services/openrouter.js";
+import { SpeechQueueService } from "../services/speechQueue.js";
+import { DEFAULT_SYSTEM_INSTRUCTION, DEFAULT_STREAM_NDJSON_INSTRUCTION, getDoubtSystemInstruction, QUIZ_SYSTEM_INSTRUCTION } from "../prompts/teacherPrompts.js";
 
 
 export const teachRouter = Router();
@@ -178,8 +178,8 @@ teachRouter.post("/tts", async (req: Request, res: Response) => {
   const { text, voiceName } = req.body;
 
   try {
-    if (!text) {
-      return res.status(400).json({ error: "Text is required for speech synthesis" });
+    if (typeof text !== "string" || !text.trim() || text.length > 5000) {
+      return res.status(400).json({ error: "Speech requires between 1 and 5000 characters" });
     }
 
     const result = await SpeechQueueService.synthesizeSpeech(text, voiceName);

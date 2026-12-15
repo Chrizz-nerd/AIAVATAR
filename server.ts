@@ -1,15 +1,8 @@
 import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
-import { teachRouter } from "./server/routes/teach";
-
-const app = express();
-const PORT = 3000;
-
-app.use(express.json());
-
-// Register refactored modular routers under /api
-app.use("/api", teachRouter);
+import app from "./api/index.js";
+const PORT = Number(process.env.PORT || 3000);
 
 // Vite dev-server middleware configuration or production serving
 async function startServer() {

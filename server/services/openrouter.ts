@@ -1,4 +1,4 @@
-import { completionTokens } from "./completionTokens";
+import { completionTokens } from "./completionTokens.js";
 import dotenv from "dotenv";
 
 dotenv.config();
