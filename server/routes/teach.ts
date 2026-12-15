@@ -1,3 +1,7 @@
+import { makeLesson, LessonRejected } from "../services/lesson.js";
+import { ProviderFailure } from "../services/openrouter.js";
+import { nextLesson } from "../../src/lib/lessonLanguage.js";
+
 import { Router, Request, Response } from "express";
 import { hasValidOpenRouterKey, generateOpenRouterCompletion, generateOpenRouterStream } from "../services/openrouter.js";
 import { SpeechQueueService } from "../services/speechQueue.js";
@@ -217,3 +221,28 @@ teachRouter.post("/generate-quiz", async (req: Request, res: Response) => {
   }
 });
 
+teachRouter.post("/lesson", async (req: Request, res: Response) => {
+  const {topic,teacherId,conversationHistory}=req.body;
+  if (typeof topic!=="string" || !topic.trim() || topic.length>6000 || !["sophia","charles"].includes(teacherId))
+    return res.status(400).json({error:"Enter a lesson question of up to 6,000 characters."});
+  if (!hasValidOpenRouterKey()) return res.status(503).json({error:"Lesson generation is not configured."});
+  const history = Array.isArray(conversationHistory) ? conversationHistory.slice(-8).filter(m =>
+    m && ["user","assistant"].includes(m.role) && typeof m.content==="string") : [];
+  const follow = nextLesson(topic,history);
+  const messages = buildLessonContents(history, follow?.request ?? topic);
+  try {
+    const result = await makeLesson(follow?.topic ?? topic,teacherId,messages,!!follow);
+    return res.json(result);
+  } catch (error) {
+    if (error instanceof ProviderFailure) {
+      if (error.status===429) {
+        if (error.retryAfter) res.setHeader("Retry-After",String(error.retryAfter));
+        return res.status(429).json({daily:error.daily, error:error.daily ? "The free daily lesson quota has been reached. Try again after it resets." :
+          "The lesson service is busy. Please try again shortly."});
+      }
+      if ([401,402,403].includes(error.status)) return res.status(503).json({error:"The AI account needs attention. Check provider access and credits."});
+    }
+    if (error instanceof LessonRejected) return res.status(422).json({error:"The lesson failed a consistency check. Retry to generate a new explanation."});
+    return res.status(502).json({error:"The lesson provider did not return a usable answer. Please retry."});
+  }
+});

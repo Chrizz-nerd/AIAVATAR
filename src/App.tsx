@@ -1,10 +1,8 @@
-import { memoryText, narration, nextLesson, continuationSteps } from "./lib/lessonLanguage";
-import { teachingStyle, getAdaptivePrompt, getAdaptiveStreamPrompt } from "../server/prompts/teacherPrompts";
-import { fullLesson, lessonGuidance, needsWalkthrough, recoverParagraphs } from "./lib/lessonDepth";
+import { memoryText, narration, nextLesson } from "./lib/lessonLanguage";
 import { lessonPdf } from "./lib/lessonPdf";
 import { boardAt } from "./lib/boardAt";
 import type { Bookmark } from "./hooks/useVoice";
-import { alignBoard, normalizeExample, LessonSequence, type BoardCue } from "./lib/LessonSequence";
+import { LessonSequence, type BoardCue } from "./lib/LessonSequence";
 import React, { useState, useEffect, useRef } from "react";
 import { 
   Send, 
@@ -24,78 +22,11 @@ import Avatar from "./components/Avatar";
 import useVoice from "./hooks/useVoice";
 import { Teacher } from "./types";
 
-// --- REGEX SSE STREAMING PARSERS ---
+
 function highlightSpeech(text: string, sentence: string) {
   const start = sentence ? text.indexOf(sentence) : -1;
   if (start < 0) return text;
   return <>{text.slice(0, start)}<mark className="bg-amber-200 text-slate-950 rounded">{sentence}</mark>{text.slice(start + sentence.length)}</>;
-}
-
-function extractSpeech(jsonStr: string): string {
-  const match = jsonStr.match(/"(?:speech|text)"\s*:\s*"([^]*?)(?:"|\\",|$)/);
-  if (match) {
-    let text = match[1];
-    text = text.replace(/\\"/g, '"').replace(/\\n/g, '\n');
-    if (text.endsWith('\\')) text = text.slice(0, -1);
-    return text;
-  }
-  return "";
-}
-
-function extractBoardCode(jsonStr: string): string {
-  // Try standard string format first
-  const stringMatch = jsonStr.match(/"boardCode"\s*:\s*"([^]*?)(?:"|\\",|$)/);
-  if (stringMatch) {
-    let code = stringMatch[1];
-    code = code.replace(/\\"/g, '"').replace(/\\n/g, '\n').replace(/\\t/g, '  ');
-    if (code.endsWith('\\')) code = code.slice(0, -1);
-    return code;
-  }
-  // Try nested code field object format
-  const objectMatch = jsonStr.match(/"boardCode"\s*:\s*\{\s*"(?:code|text)"\s*:\s*"([^]*?)(?:"|\\",|$)/);
-  if (objectMatch) {
-    let code = objectMatch[1];
-    code = code.replace(/\\"/g, '"').replace(/\\n/g, '\n').replace(/\\t/g, '  ');
-    if (code.endsWith('\\')) code = code.slice(0, -1);
-    return code;
-  }
-  return "";
-}
-
-function extractBoardNotes(jsonStr: string): string[] {
-  const match = jsonStr.match(/"(?:boardNotes|teachingNotes)"\s*:\s*\[([^\]]*)(?:\]|$)/);
-  if (match) {
-    const rawItems = match[1];
-    const items = rawItems.split(/",\s*"/).map(item => {
-      return item.replace(/["'\[\]\\]/g, "").trim();
-    }).filter(i => i.length > 0);
-    return items.slice(0, 3);
-  }
-  return [];
-}
-
-function extractPartialNdjsonLine(line: string): { type: "speech" | "code" | "note"; text: string } | null {
-  const typeMatch = line.match(/"type"\s*:\s*"(speech|code|note)"/);
-  if (!typeMatch) return null;
-  const textMatch = line.match(/"text"\s*:\s*"([^]*?)(?:"|\\",|$)/);
-  if (!textMatch) return null;
-  let text = textMatch[1]
-    .replace(/\\"/g, '"')
-    .replace(/\\n/g, "\n")
-    .replace(/\\t/g, "  ");
-  if (text.endsWith("\\")) text = text.slice(0, -1);
-  return { type: typeMatch[1] as "speech" | "code" | "note", text };
-}
-
-function cleanJsonString(str: string): string {
-  let cleaned = str.trim();
-  if (cleaned.startsWith("```")) {
-    cleaned = cleaned.replace(/^```(?:json)?\n?/, "");
-  }
-  if (cleaned.endsWith("```")) {
-    cleaned = cleaned.replace(/\n?```$/, "");
-  }
-  return cleaned.trim();
 }
 
 export default function App() {
@@ -121,8 +52,15 @@ export default function App() {
       {role: "user", content: question.slice(0, 1500)}, {role: "assistant", content}]);
   };
 
-  // API Key exhaustion alert status
-  const [exhaustedKeys, setExhaustedKeys] = useState<{ [keyName: string]: string }>({});
+  const requestController = useRef<AbortController | null>(null);
+  const [lessonNotice, setLessonNotice] = useState("");
+  const [retryTopic, setRetryTopic] = useState("");
+  const [retrySeconds, setRetrySeconds] = useState(0);
+  useEffect(() => {
+    if (retrySeconds <= 0) return;
+    const tick = setTimeout(() => setRetrySeconds(n => Math.max(0,n-1)), 1000);
+    return () => clearTimeout(tick);
+  }, [retrySeconds]);
 
   // Progressive Interactive Doubt-Clearing Speech Engine state
   const isInterruptedRef = useRef<boolean>(false);
@@ -134,7 +72,6 @@ export default function App() {
   }, [lectureParagraphs]);
 
   const [progress, setProgress] = useState(0);
-  const incomplete = useRef(false);
   const [outcome, setOutcome] = useState("Ready");
   const [preparing, setPreparing] = useState(false);
   const [showAll, setShowAll] = useState(false);
@@ -173,8 +110,6 @@ export default function App() {
   }, [writing, isLectureActive, visibleBoard.code]);
 
   const [spokenSentence, setSpokenSentence] = useState<string>("");
-  const prevNotesStrRef = useRef<string>("");
-  const prevCodeRef = useRef<string>("");
 
   // Live Interactive Quiz States
   const [isQuizActive, setIsQuizActive] = useState<boolean>(false);
@@ -196,12 +131,11 @@ export default function App() {
     isSpeaking,
     speakServerTTS,
     stopSpeech,
-    preloadVoice,
     speechError,
     bookmark, resumeAudio, pauseSpeech, resumeSpeech, activeSentence
   } = useVoice();
 
-  const status = preparing ? (outcome === "Retrying lesson" ? outcome : "Generating") : speechError ? "Audio interrupted" :
+  const status = preparing ? "Preparing lesson" : speechError ? "Audio interrupted" :
     isDoubtActive ? (isSpeaking ? "Answering question" : "Paused for question") :
     isPaused ? "Paused" : isLectureActive ? (isSpeaking ? "Speaking" : "Preparing audio") :
     isSpeaking ? "Speaking" : outcome;
@@ -376,6 +310,7 @@ export default function App() {
   };
 
   const interruptLesson = () => {
+    requestController.current?.abort();
     session.current++;
     stopSpeech();
   };
@@ -393,7 +328,8 @@ export default function App() {
     setPreparing(false);
     setShowAll(false);
     setOutcome("Ready");
-    incomplete.current = false;
+    if (!retrySeconds) setLessonNotice("");
+    setRetryTopic("");
     setCurrentTopic("");
     quizRequest.current++;
     setIsQuizActive(false);
@@ -447,7 +383,7 @@ export default function App() {
         playParagraphSequence(paragraphsList, nextIndex, teacher);
       } else {
         endListening();
-        setOutcome(incomplete.current ? "Partial lesson" : "Lecture completed");
+        setOutcome("Lecture completed");
         setIsLectureActive(false);
         setIsPaused(false);
       }
@@ -591,698 +527,86 @@ export default function App() {
     }
   };
 
-  const expandLesson = async (topic: string, code: string, notes: string[], speech: string, cues: (BoardCue | undefined)[], id: number) => {
-    speech = narration(speech);
-    const recovered = recoverParagraphs(topic, speech, notes);
-    if (recovered) {
-      speech = recovered;
-      cues = []; // Use proportional board timing for the recovered paragraphs.
-    }
-    const original = {speech, cues, notes, code};
-    const paragraphs = speech.split(/\n\n+/).filter(Boolean);
-    if (!needsWalkthrough(topic, code, paragraphs, cues)) return original;
-    try {
-      const response = await fetch("/api/teach", {
-        method: "POST", headers: {"Content-Type":"application/json"}, signal: AbortSignal.timeout(25000),
-        body: JSON.stringify({
-          conversationHistory: history,
-          topic: "Continue the overview with a step-by-step explanation of the existing lesson. " +
-            JSON.stringify({topic, notes, overview: speech, board: code}),
-          systemPrompt: teachingStyle(selectedTeacher.name, selectedTeacher.id) +
-            lessonGuidance(topic) +
-              ' Continue the supplied explanation. Preserve its values. Add missing reasoning, worked steps and a check, without reintroducing the topic. ' +
-              'Return JSON {"steps":[{"note":"key point","example":"new board lines","speech":"what to say"}]}. Each note states what the student learned. Never give stage directions. Each example is plain display text without line numbers or JSON wrappers. Include a worked example. Use an empty example for theory alone.'
-        })
-      });
-      if (!response.ok) throw Error("Expansion unavailable");
-      const steps = (await response.json()).steps;
-      const extra = continuationSteps(steps);
-      if (!extra) throw Error("Missing worked steps");
-      const sequence = new LessonSequence();
-      const allNotes = [...notes];
-      if (code) sequence.addExample(code);
-      paragraphs.forEach((paragraph, i) => {
-        sequence.narrate(paragraph, "", cues[i]?.note ?? Math.min(i,notes.length - 1));
-      });
-      // Keep the original timing when its cues already cover the board.
-      if (code && cues.some(c => c?.last === code.split("\n").length - 1)) {
-        paragraphs.forEach((_, i) => { sequence.cues[i] = cues[i]; });
-      }
-      for (const step of extra) {
-        if (speech.includes(step.speech)) continue;
-        if (step.example && !code.includes(step.example)) sequence.addExample(step.example);
-        allNotes.push(step.note);
-        sequence.narrate(step.speech, "", allNotes.length - 1);
-      }
-      if (allNotes.length === notes.length) throw Error("Repeated overview");
-      const allCode = sequence.examples.join("\n");
-      if (isValidSession(id) && needsWalkthrough(topic, allCode, sequence.paragraphs, sequence.cues)) incomplete.current = true;
-      return {speech:sequence.paragraphs.join("\n\n"), cues:sequence.cues, notes:allNotes, code:allCode};
-    } catch (error) {
-      console.warn("Keeping the original explanation", error);
-    }
-    if (isValidSession(id)) incomplete.current = true;
-    return original;
-  };
-
-  const triggerSynchronousFetch = async (topicToTeach: string, sessionId: number, draft?: {notes:string[], code:string, paragraphs:string[]}) => {
-    if (!isValidSession(sessionId)) return;
-    const follow = nextLesson(topicToTeach, history);
-
-    try {
-      setIsLoading(true);
-      setOutcome("Retrying lesson");
-      setLessonText("Waiting for the lesson...");
-
-      const res = await fetch("/api/teach", {
-        signal: AbortSignal.timeout(60000),
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          topic: follow?.request ?? topicToTeach,
-          conversationHistory: history,
-          systemPrompt: fullLesson(topicToTeach)
-            ? teachingStyle(selectedTeacher.name, selectedTeacher.id) + lessonGuidance(topicToTeach) +
-              'Return only JSON {"steps":[{"note":"a fact for the student","example":"plain board text","speech":"spoken explanation"}]}. Give one object per step, including its reasoning. Show the worked example on the board. If clarification is essential return {"speech":"your question"}.'
-            : getAdaptivePrompt(selectedTeacher.name, selectedTeacher.id)
-        })
-      });
-
-      if (!res.ok) {
-        throw new Error("Synchronous teaching fallback failed.");
-      }
-
-      const finalPayload = await res.json();
-      if (!isValidSession(sessionId)) return;
-
-      if (finalPayload.keyExhausted) {
-        setExhaustedKeys(prev => ({
-          ...prev,
-          [finalPayload.keyName || "OPENROUTER_API_KEY"]: finalPayload.errorMsg || finalPayload.error || "API Limit Exceeded"
-        }));
-      } else {
-        setExhaustedKeys(prev => {
-          const next = { ...prev };
-          delete next["OPENROUTER_API_KEY"];
-          return next;
-        });
-      }
-
-      let finalSpeech = "";
-      if (finalPayload.speech || finalPayload.text) {
-        const rawSpeech = finalPayload.speech || finalPayload.text;
-        if (typeof rawSpeech === "object") {
-          finalSpeech = rawSpeech.text || rawSpeech.speech || JSON.stringify(rawSpeech);
-        } else {
-          finalSpeech = String(rawSpeech);
-        }
-      }
-
-      let finalNotes = finalPayload.boardNotes || finalPayload.teachingNotes || [];
-      if (!Array.isArray(finalNotes)) {
-        finalNotes = typeof finalNotes === "string" ? [finalNotes] : [];
-      }
-      let finalCode = "";
-      if (finalPayload.boardCode) {
-        if (typeof finalPayload.boardCode === "object") {
-          finalCode = finalPayload.boardCode.code || finalPayload.boardCode.text || JSON.stringify(finalPayload.boardCode, null, 2);
-        } else {
-          finalCode = String(finalPayload.boardCode);
-        }
-      }
-
-      finalCode = normalizeExample(finalCode);
-      const structured = continuationSteps(finalPayload.steps, true);
-      let initial = alignBoard(narration(finalSpeech), finalCode, finalPayload.boardSteps);
-      if (structured) {
-        const sequence = new LessonSequence();
-        structured.forEach(({example,speech},i) => {
-          if (example) sequence.addExample(example);
-          sequence.narrate(speech, "", i);
-        });
-        finalCode = sequence.examples.join("\n");
-        finalNotes = structured.map(step => step.note);
-        initial = {speech:sequence.paragraphs.join("\n\n"), cues:sequence.cues};
-      }
-      if (!initial.speech.trim()) throw Error("Retry returned no narration");
-      const aligned = await expandLesson(topicToTeach, finalCode, finalNotes, initial.speech, initial.cues, sessionId);
-      if (!isValidSession(sessionId)) return;
-      finalSpeech = aligned.speech;
-      if (!finalSpeech.trim()) throw new Error("Missing fallback narration");
-      setBoardCues(aligned.cues);
-      setLessonText(finalSpeech);
-      setBlackboardNotes(aligned.notes);
-      setBoardCode(aligned.code);
-
-      const paragraphs = finalSpeech
-        .split(/\n\n+/)
-        .map((p: string) => p.trim())
-        .filter((p: string) => p.length > 0);
-      setLectureParagraphs(paragraphs);
-
-      // Clean interruption states and start paragraph sequence playback
-      isInterruptedRef.current = false;
-      setIsLectureActive(true);
-      playParagraphSequence(paragraphs, 0, selectedTeacher);
-
-      remember(follow?.topic ?? topicToTeach, finalSpeech, aligned.code);
-
-    } catch (err) {
-      console.error("Synchronous fallback teach error:", err);
-      if (isValidSession(sessionId)) {
-        const retained = draft?.paragraphs ?? [];
-        setOutcome(retained.length ? "Partial lesson" : "Generation failed");
-        incomplete.current = true;
-        setLessonText(retained.join("\n\n"));
-        setBlackboardNotes([...(draft?.notes ?? []), "The teacher couldn't finish generating the lesson. Select Retry lesson to try again."]);
-        setBoardCode(draft?.code ?? "");
-        setLectureParagraphs(retained);
-        setCurrentParaIndex(0);
-        setIsLectureActive(false);
-      }
-    } finally {
-      if (isValidSession(sessionId)) {
-        setIsLoading(false);
-        setPreparing(false);
-      }
-    }
-  };
-
-  const triggerTeachSession = async (topicToTeach: string) => {
-    if (!topicToTeach.trim()) return;
-
+  const triggerTeachSession = async (input: string) => {
+    const topic = input.trim();
+    if (!topic || retrySeconds > 0 || preparing) return;
     endListening();
     questionId.current++;
-    // Interrupt any active sequences and obtain the new active session ID
+    quizRequest.current++;
     interruptLesson();
-    const currentSessionId = session.current;
-
+    const id = session.current;
+    const controller = new AbortController();
+    requestController.current = controller;
+    const timeout = setTimeout(() => controller.abort(), 92000);
     isInterruptedRef.current = true;
     setIsLectureActive(false);
-    setIsLoading(true);
-    quizRequest.current++;
-    setIsQuizActive(false); // Reset active quiz
     setIsPaused(false);
-    setPreparing(true);
-    setShowAll(false);
-    setOutcome("Generating");
     setIsDoubtActive(false);
     setIsDoubtLoading(false);
-    incomplete.current = false;
-    const follow = nextLesson(topicToTeach, history);
-    setCurrentTopic(follow?.topic ?? topicToTeach);
-    setBoardCues([]);
-    setLessonText("");
-    setLectureParagraphs([]);
-    setCurrentParaIndex(0);
-    setBlackboardNotes(["Preparing blackboard... ", "Consulting learning archives...", "Syncing vocal expressions..."]);
-    setBoardCode("");
-
-    // Reset progressive parsing deduplication caches
-    prevNotesStrRef.current = "";
-    prevCodeRef.current = "";
-
-    // A short acceptance refers to a specific offer. Ask for complete, aligned
-    // steps, and fall through to ordinary streaming if the provider omits them.
-    if (follow) {
-      let steps: ReturnType<typeof continuationSteps>;
-      try {
-        const response = await fetch("/api/teach", {
-          method: "POST", headers: {"Content-Type":"application/json"}, signal: AbortSignal.timeout(25000),
-          body: JSON.stringify({
-            topic: follow.request, conversationHistory: history,
-            systemPrompt: teachingStyle(selectedTeacher.name, selectedTeacher.id) +
-              lessonGuidance('Continue the lesson') + 'Return only JSON {"steps":[{"note":"concept","example":"board text","speech":"spoken explanation"}]}. ' +
-              'Give 3 to 5 distinct steps covering the accepted suggestion. Include a concrete example on the board in at least one step. ' +
-              'Walk through the example and explain the actual output in speech. Use an empty example string for theory alone.'
-          })
-        });
-        if (response.ok) steps = continuationSteps((await response.json()).steps);
-      } catch (error) {
-        console.warn("Retrying the suggested lesson as a stream", error);
-      }
-      if (!isValidSession(currentSessionId)) return;
-      if (steps) {
-        const lesson = new LessonSequence();
-        steps.forEach(({example,speech}, index) => {
-          if (example) lesson.addExample(example);
-          lesson.narrate(speech, "", index);
-        });
-        const result = await expandLesson("Continue the accepted suggestion about " + follow.topic,
-          lesson.examples.join("\n"), steps.map(step => step.note), lesson.paragraphs.join("\n\n"), lesson.cues, currentSessionId);
-        if (!isValidSession(currentSessionId)) return;
-        const paragraphs = result.speech.split(/\n\n+/);
-        setBlackboardNotes(result.notes);
-        setBoardCode(result.code);
-        setBoardCues(result.cues);
-        setLectureParagraphs(paragraphs);
-        setLessonText(result.speech);
-        remember(follow.topic, result.speech, result.code);
-        setIsLoading(false);
-        isInterruptedRef.current = false;
-        setIsLectureActive(true);
-        playParagraphSequence(paragraphs, 0, selectedTeacher);
-        return;
-      }
-    }
-
-    const sequence = new LessonSequence();
-    const ndjsonNotes: string[] = [];
-    let jsonPayloadBuffer = "";
-    let hasReceivedFirstChunk = false;
-    let isSynchronousFallbackActive = false;
-    let hasPrefetchedParagraph = false;
-    const abortController = new AbortController();
-
-    // Trigger fallback within 12 seconds if streaming gets stuck or buffered
-    let idleTimer: ReturnType<typeof setTimeout> | undefined;
-    const fallbackTimer = setTimeout(() => {
-      if (!hasReceivedFirstChunk && isValidSession(currentSessionId)) {
-        isSynchronousFallbackActive = true;
-        console.warn("Teaching stream took too long or was buffered. Activating robust synchronous fallback...");
-        try { abortController.abort(); } catch (e) {}
-        triggerSynchronousFetch(topicToTeach, currentSessionId);
-      }
-    }, 12000);
-
+    setIsQuizActive(false);
+    setShowAll(false);
+    setIsLoading(true);
+    setPreparing(true);
+    setRetryTopic("");
+    setLessonNotice("");
+    const follow = nextLesson(topic,history);
+    let failure = "The connection was interrupted. Please retry.";
     try {
-
-      // Initiate SSE pipeline connection (interleaved NDJSON mode)
-      const res = await fetch("/api/teach-stream", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: abortController.signal,
-        body: JSON.stringify({
-          topic: follow?.request ?? topicToTeach,
-          conversationHistory: history,
-          systemPrompt: getAdaptiveStreamPrompt(selectedTeacher.name, selectedTeacher.id) + lessonGuidance(topicToTeach)
-        })
+      const res = await fetch("/api/lesson", {
+        method:"POST", headers:{"Content-Type":"application/json"}, signal:controller.signal,
+        body: JSON.stringify({topic,teacherId:selectedTeacher.id,conversationHistory:history})
       });
-
+      const data = await res.json();
+      if (!isValidSession(id)) return;
       if (!res.ok) {
-        throw new Error("Learning API stream establishment failed.");
+        if (res.status === 429 && !data.daily) setRetrySeconds(Math.max(1, Number(res.headers.get("Retry-After")) || 60));
+        if (typeof data.error === "string") failure=data.error;
+        throw Error("Unavailable lesson");
       }
-
-      const reader = res.body?.getReader();
-      if (!reader) {
-        throw new Error("Could not acquire downstream reader channel.");
+      if (!Array.isArray(data.steps) || !data.steps.length) throw Error("Missing steps");
+      const sequence = new LessonSequence();
+      const notes: string[] = [];
+      for (const step of data.steps) {
+        if (!step.speech?.trim() || !step.note?.trim()) throw Error("Incomplete step");
+        if (step.example) sequence.addExample(step.example);
+        notes.push(step.note);
+        sequence.narrate(step.speech, "", notes.length - 1);
       }
-
-      // Reset clean interruption states for the current new session
+      // Replace the previous lesson only once all parts of the new one are usable.
+      const speech = sequence.paragraphs.join("\n\n");
+      const code = sequence.examples.join("\n");
+      const subject = follow?.topic ?? topic;
+      setCurrentTopic(subject);
+      setBlackboardNotes(notes);
+      setBoardCode(code);
+      setBoardCues(sequence.cues);
+      setLectureParagraphs(sequence.paragraphs);
+      setLessonText(speech);
+      if (!data.reviewed && sequence.paragraphs.length > 1)
+        setLessonNotice("The extra AI review was unavailable. Double-check important details.");
+      remember(subject, speech, code);
       isInterruptedRef.current = false;
-
-      const decoder = new TextDecoder();
-      let streamBuffer = "";
-      let ndjsonLineBuffer = "";
-      let lastTextUpdateMs = 0;
-
-      // Interleaved NDJSON accumulators
-      let interrupted = false;
-      let streamClosed = false;
-      let parsedAnyNdjson = false;
-      const {examples: ndjsonCodeChunks, paragraphs: ndjsonSpeechChunks} = sequence;
-      let streamKeyExhausted: { keyName: string; error: string } | null = null;
-
-      const applyNdjsonLine = (rawLine: string): boolean => {
-        const trimmedLine = rawLine.trim();
-        if (!trimmedLine || trimmedLine.startsWith("```") || !trimmedLine.startsWith("{")) {
-          return false;
-        }
-
-        try {
-          const obj = JSON.parse(trimmedLine);
-          if (!obj || typeof obj.type !== "string") return false;
-
-          parsedAnyNdjson = true;
-          if (obj.type === "end") return true;
-
-          if (obj.type === "meta") return true;
-
-          if (obj.type === "note" && obj.text) {
-            const noteText = String(obj.text).trim();
-            if (noteText) {
-              ndjsonNotes.push(noteText);
-              const currentNotes = [...ndjsonNotes];
-              prevNotesStrRef.current = JSON.stringify(currentNotes);
-              setBlackboardNotes(currentNotes);
-            }
-            return true;
-          }
-
-          if (obj.type === "code" && obj.text) {
-            sequence.addExample(String(obj.text));
-            const combinedCode = ndjsonCodeChunks.join("\n");
-            prevCodeRef.current = combinedCode;
-            setBoardCode(combinedCode);
-            return true;
-          }
-
-          if (obj.type === "speech" && (obj.text || obj.walkthrough)) {
-            const paraText = sequence.narrate(narration(String(obj.text || "")), typeof obj.walkthrough === "string" ? narration(obj.walkthrough) : "", ndjsonNotes.length - 1);
-            if (paraText) {
-              const combinedSpeech = ndjsonSpeechChunks.join("\n\n");
-              setLessonText(combinedSpeech);
-              setLectureParagraphs([...ndjsonSpeechChunks]);
-
-              if (!hasPrefetchedParagraph) {
-                hasPrefetchedParagraph = true;
-                preloadVoice(paraText, selectedTeacher.id);
-              }
-            }
-            return true;
-          }
-        } catch {
-          return false;
-        }
-
-        return false;
-      };
-
-      const acceptRecord = (line: string) => {
-        if (applyNdjsonLine(line)) return;
-        const partial = extractPartialNdjsonLine(line);
-        if (partial?.text) {
-          applyNdjsonLine(JSON.stringify(partial));
-          interrupted = true;
-        }
-      };
-
-      setIsLoading(false); // Stop block spinner so chalkboard renders elements live!
-
-      while (true) {
-        // If vocal session changed mid-loop (user keypress or interruption), abort stream parsing directly!
-        if (!isValidSession(currentSessionId)) {
-          try { reader.cancel(); } catch (e) {}
-          return;
-        }
-
-        clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => abortController.abort(), 30000);
-        const { value, done } = await reader.read().catch(() => {
-          interrupted = true;
-          return { value: undefined, done: true };
-        });
-        clearTimeout(idleTimer);
-        if (done && !streamBuffer.trim()) break;
-
-        if (!isValidSession(currentSessionId) || isSynchronousFallbackActive) return;
-        if (!hasReceivedFirstChunk) {
-          hasReceivedFirstChunk = true;
-          clearTimeout(fallbackTimer);
-        }
-
-        const chunk = done ? decoder.decode() + "\n" : decoder.decode(value, { stream: true });
-        streamBuffer += chunk;
-
-        const lines = streamBuffer.split("\n");
-        streamBuffer = lines.pop() || "";
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed || !trimmed.startsWith("data: ")) continue;
-
-          const dataContent = trimmed.slice(6).trim();
-          if (dataContent === "[DONE]") { streamClosed = true; break; }
-
-          try {
-            const parsed = JSON.parse(dataContent);
-            if (parsed.keyExhausted) {
-              streamKeyExhausted = {
-                keyName: parsed.keyName || "OPENROUTER_API_KEY",
-                error: parsed.error || "API Limit Exceeded"
-              };
-              continue;
-            }
-
-            if (parsed.text) {
-              jsonPayloadBuffer += parsed.text;
-              ndjsonLineBuffer += parsed.text;
-
-              // Process all completed NDJSON lines immediately
-              const ndLines = ndjsonLineBuffer.split("\n");
-              ndjsonLineBuffer = ndLines.pop() || "";
-              for (const ndLine of ndLines) {
-                acceptRecord(ndLine);
-              }
-
-              // Live intra-line token streaming for the currently incomplete NDJSON line
-              if (parsedAnyNdjson || ndjsonLineBuffer.trim().startsWith("{")) {
-                const partial = extractPartialNdjsonLine(ndjsonLineBuffer);
-                if (partial && partial.text) {
-                  const now = Date.now();
-                  if (now - lastTextUpdateMs > 60) {
-                    lastTextUpdateMs = now;
-                    if (partial.type === "speech") {
-                      const liveSpeech = [...ndjsonSpeechChunks, narration(partial.text)].join("\n\n");
-                      setLessonText(liveSpeech);
-                      setLectureParagraphs([...ndjsonSpeechChunks, narration(partial.text)]);
-                    } else if (partial.type === "code") {
-                      const liveCode = [...ndjsonCodeChunks, normalizeExample(partial.text)].join("\n");
-                      setBoardCode(liveCode);
-                    } else if (partial.type === "note") {
-                      const liveNotes = [...ndjsonNotes, partial.text];
-                      setBlackboardNotes(liveNotes);
-                    }
-                  }
-                }
-              }
-
-              // Legacy single-JSON progressive fallback if model hasn't emitted NDJSON lines
-              if (!parsedAnyNdjson) {
-                const currentSpeechText = narration(extractSpeech(jsonPayloadBuffer) || "");
-                if (currentSpeechText) {
-                  const now = Date.now();
-                  if (now - lastTextUpdateMs > 60) {
-                    setLessonText(currentSpeechText);
-                    const splittedParas = currentSpeechText
-                      .split(/\n\n+/)
-                      .map(p => p.trim())
-                      .filter(p => p.length > 0);
-                    setLectureParagraphs(splittedParas);
-                    lastTextUpdateMs = now;
-                  }
-
-                }
-
-                const notes = extractBoardNotes(jsonPayloadBuffer);
-                const notesStr = JSON.stringify(notes);
-                if (notes && notes.length > 0 && notesStr !== prevNotesStrRef.current) {
-                  prevNotesStrRef.current = notesStr;
-                  setBlackboardNotes(notes);
-                }
-
-                const code = extractBoardCode(jsonPayloadBuffer);
-                if (code && code !== prevCodeRef.current) {
-                  prevCodeRef.current = code;
-                  setBoardCode(normalizeExample(code));
-                }
-
-              }
-            }
-          } catch (e) {
-            interrupted = true;
-            console.warn("Skipping damaged lesson event", e);
-          }
-        }
-      }
-
-      interrupted ||= !streamClosed;
-      // Flush any trailing NDJSON line on stream completion
-      if (ndjsonLineBuffer.trim()) acceptRecord(ndjsonLineBuffer);
-
-      if (isSynchronousFallbackActive) {
-        return;
-      }
-
-      if (streamKeyExhausted && !jsonPayloadBuffer && isValidSession(currentSessionId)) {
-        setExhaustedKeys(prev => ({
-          ...prev,
-          [streamKeyExhausted!.keyName]: streamKeyExhausted!.error
-        }));
-      }
-
-      if (!isValidSession(currentSessionId)) return;
-      if (!jsonPayloadBuffer.trim()) throw new Error("Empty lesson stream");
-      if (parsedAnyNdjson && !ndjsonNotes.length && !ndjsonCodeChunks.length && !ndjsonSpeechChunks.length) {
-        throw new Error("No lesson content");
-      }
-
-      // Finalize interleaved NDJSON lesson if NDJSON was streamed
-      if (parsedAnyNdjson && isValidSession(currentSessionId)) {
-        setExhaustedKeys(prev => {
-          const next = { ...prev };
-          delete next["OPENROUTER_API_KEY"];
-          return next;
-        });
-
-        if (!sequence.hasNarration()) throw Error("Stream returned board content without narration");
-        const missing = sequence.missingNotes(ndjsonNotes);
-        if (follow && ndjsonSpeechChunks.length < 2) interrupted = true;
-        const beforeRecovery = sequence.paragraphs.length;
-        if (missing.length || interrupted || streamKeyExhausted) {
-          try {
-            const response = await fetch("/api/teach", {
-              method: "POST", headers: {"Content-Type": "application/json"},
-              signal: AbortSignal.timeout(25000),
-              body: JSON.stringify({
-                topic: follow?.request ?? topicToTeach,
-                conversationHistory: history,
-                systemPrompt: teachingStyle(selectedTeacher.name, selectedTeacher.id)
-                  + 'Continue this existing lesson. Return JSON {"speech":"..."} with ONLY the missing spoken explanations or unfinished conclusion. Explain the outstanding board examples using their actual values. Do not repeat completed narration or rewrite the board. Lesson data: '
-                  + JSON.stringify({ notes: ndjsonNotes, examples: ndjsonCodeChunks,
-                    spoken: ndjsonSpeechChunks, missingNotes: missing.map(i => ndjsonNotes[i]) })
-              })
-            });
-            if (!response.ok) throw new Error("Continuation unavailable");
-            const extra = (await response.json()).speech;
-            if (typeof extra === "string" && extra.trim() && !ndjsonSpeechChunks.join(" ").includes(extra.trim())) {
-              sequence.narrate(narration(extra), "", missing[0] ?? ndjsonNotes.length - 1);
-            }
-          } catch (error) {
-            console.warn("Keeping original lesson after continuation failed", error);
-          }
-          if (!isValidSession(currentSessionId)) return;
-        }
-        if (beforeRecovery === sequence.paragraphs.length) {
-          if (missing.length || interrupted || streamKeyExhausted) incomplete.current = true;
-          for (const index of missing) {
-            const note = ndjsonNotes[index];
-            if (note && !sequence.paragraphs.join(" ").includes(note)) sequence.narrate(narration(note), "", index);
-          }
-        }
-        if (!sequence.paragraphs.length) {
-          throw Error("Missing spoken explanation");
-        }
-        const finalNotes = [...ndjsonNotes];
-        const finalCode = ndjsonCodeChunks.join("\n");
-        const expanded = await expandLesson(topicToTeach, finalCode, finalNotes, ndjsonSpeechChunks.join("\n\n"), sequence.cues, currentSessionId);
-        if (!isValidSession(currentSessionId)) return;
-        setBoardCues(expanded.cues);
-        const finalSpeech = expanded.speech;
-
-        if (finalSpeech) setLessonText(finalSpeech);
-        setBlackboardNotes(
-          expanded.notes.length > 0
-            ? expanded.notes
-            : ["Ready! Ask any question below.", "We can explore math, coding, or science step-by-step."]
-        );
-        setBoardCode(
-          expanded.code
-        );
-
-        const paragraphs = finalSpeech
-          .split(/\n\n+/)
-          .map(p => p.trim())
-          .filter(p => p.length > 0);
-        setLectureParagraphs(paragraphs);
-
-        if (paragraphs.length > 0) {
-          isInterruptedRef.current = false;
-          setIsLectureActive(true);
-          playParagraphSequence(paragraphs, 0, selectedTeacher);
-        }
-
-        if (finalSpeech) {
-          remember(follow?.topic ?? topicToTeach, finalSpeech, expanded.code);
-        }
-      } else if (jsonPayloadBuffer && isValidSession(currentSessionId)) {
-        try {
-          const cleanedBuffer = cleanJsonString(jsonPayloadBuffer);
-          const finalPayload = JSON.parse(cleanedBuffer);
-
-          if (finalPayload.keyExhausted) {
-            setExhaustedKeys(prev => ({
-              ...prev,
-              [finalPayload.keyName || "OPENROUTER_API_KEY"]: finalPayload.errorMsg || finalPayload.error || "API Limit Exceeded"
-            }));
-          } else {
-            setExhaustedKeys(prev => {
-              const next = { ...prev };
-              delete next["OPENROUTER_API_KEY"];
-              return next;
-            });
-          }
-
-          let finalSpeech = "";
-          if (finalPayload.speech || finalPayload.text) {
-            const rawSpeech = finalPayload.speech || finalPayload.text;
-            if (typeof rawSpeech === "object") {
-              finalSpeech = rawSpeech.text || rawSpeech.speech || JSON.stringify(rawSpeech);
-            } else {
-              finalSpeech = String(rawSpeech);
-            }
-          }
-
-          let finalNotes = finalPayload.boardNotes || finalPayload.teachingNotes || [];
-          if (!Array.isArray(finalNotes)) {
-            finalNotes = typeof finalNotes === "string" ? [finalNotes] : [];
-          }
-
-          let finalCode = "";
-          if (finalPayload.boardCode) {
-            if (typeof finalPayload.boardCode === "object") {
-              finalCode = finalPayload.boardCode.code || finalPayload.boardCode.text || JSON.stringify(finalPayload.boardCode, null, 2);
-            } else {
-              finalCode = String(finalPayload.boardCode);
-            }
-          }
-
-          finalCode = normalizeExample(finalCode);
-          const initial = alignBoard(narration(finalSpeech), finalCode, finalPayload.boardSteps);
-          if (!initial.speech.trim()) throw Error("Missing narration");
-          const aligned = await expandLesson(topicToTeach, finalCode, finalNotes, initial.speech, initial.cues, currentSessionId);
-          if (!isValidSession(currentSessionId)) return;
-          finalSpeech = aligned.speech;
-          if (!finalSpeech.trim()) throw new Error("Missing narration");
-          setBoardCues(aligned.cues);
-          setLessonText(finalSpeech);
-          setBlackboardNotes(aligned.notes);
-          setBoardCode(aligned.code);
-
-          const paragraphs = finalSpeech
-            .split(/\n\n+/)
-            .map((p: string) => p.trim())
-            .filter((p: string) => p.length > 0);
-          setLectureParagraphs(paragraphs);
-
-          // Trigger continuous paragraph playback now that stream is fully parsed and loaded
-          isInterruptedRef.current = false;
-          setIsLectureActive(true);
-          playParagraphSequence(paragraphs, 0, selectedTeacher);
-
-          // Persist clean conversation history bounds
-          remember(follow?.topic ?? topicToTeach, finalSpeech, aligned.code);
-
-        } catch (err) {
-          throw new Error("Incomplete lesson JSON", { cause: err });
-        }
-      }
-    } catch (err) {
-      if (isSynchronousFallbackActive || !isValidSession(currentSessionId)) return;
-      clearTimeout(fallbackTimer);
-      isSynchronousFallbackActive = true;
-      console.warn("Retrying an unusable lesson stream once", err);
-      // A note or code record also contains "text". Never play it as narration.
-      const legacySpeech = /"speech"\s*:/.test(jsonPayloadBuffer) && !/"type"\s*:/.test(jsonPayloadBuffer)
-        ? narration(extractSpeech(jsonPayloadBuffer)) : "";
-      await triggerSynchronousFetch(topicToTeach, currentSessionId, {
-        notes: ndjsonNotes.length ? ndjsonNotes : extractBoardNotes(jsonPayloadBuffer),
-        code: sequence.examples.join("\n") || normalizeExample(extractBoardCode(jsonPayloadBuffer)),
-        paragraphs: sequence.hasNarration() ? sequence.paragraphs : legacySpeech ? [legacySpeech] : []
-      });
+      setIsLectureActive(true);
+      playParagraphSequence(sequence.paragraphs,0,selectedTeacher);
+    } catch {
+      if (!isValidSession(id)) return;
+      setRetryTopic(topic);
+      setOutcome("Generation failed");
+      setLessonNotice((controller.signal.aborted ? "The request timed out." : failure) +
+        (currentTopic ? " Your previous lesson is still available." : ""));
     } finally {
-      clearTimeout(fallbackTimer);
-      clearTimeout(idleTimer);
-      if (isValidSession(currentSessionId) && !isSynchronousFallbackActive) {
-        setIsLoading(false);
+      clearTimeout(timeout);
+      if (isValidSession(id)) {
+        requestController.current=null;
         setPreparing(false);
+        setIsLoading(false);
       }
     }
   };
 
   const handleCustomSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!topicInput.trim()) return;
+    if (preparing || retrySeconds > 0 || !topicInput.trim()) return;
     triggerTeachSession(topicInput);
     setTopicInput("");
   };
@@ -1406,8 +730,12 @@ export default function App() {
                 <span role="status" className="rounded-full bg-emerald-900 px-3 py-1 text-xs font-semibold text-emerald-100">
                   {status}
                 </span>
-                {!preparing && !isLectureActive && (outcome === "Generation failed" || outcome === "Partial lesson") && (
-                  <button type="button" className="rounded-full bg-amber-200 px-3 py-1 text-xs font-bold text-emerald-950" onClick={() => triggerTeachSession(currentTopic)}>Retry lesson</button>
+                {lessonNotice && <span role="status" className="text-sm text-amber-200">{lessonNotice}</span>}
+                {retrySeconds > 0 && !retryTopic && <span className="text-amber-200">Try again in {retrySeconds}s</span>}
+                {retryTopic && !preparing && (
+                  <button type="button" disabled={retrySeconds>0} className="rounded-full bg-amber-200 px-3 py-1 text-xs font-bold text-emerald-950 disabled:opacity-60" onClick={() => triggerTeachSession(retryTopic)}>
+                    {retrySeconds ? "Retry in " + retrySeconds + "s" : "Retry lesson"}
+                  </button>
                 )}
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -1417,7 +745,7 @@ export default function App() {
                       {showAll ? "Follow teacher" : "Show full board"}
                     </button>
                   )}
-                  {(currentTopic || topicInput) && (
+                  {!preparing && (currentTopic || topicInput) && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1643,20 +971,6 @@ export default function App() {
                         {/* Realistic faint chalk-dust drawing layers */}
                         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-white/[0.02] via-transparent to-transparent pointer-events-none" />
 
-                        {Object.keys(exhaustedKeys).length > 0 && (
-                          <div className="mb-3 bg-red-950/80 border border-red-800/80 rounded-lg p-3 text-[10px] font-mono text-red-300 space-y-1.5 select-text">
-                            <p className="font-bold text-red-400 flex items-center gap-1.5 uppercase tracking-wider text-[11px] animate-pulse">
-                              <span className="inline-block w-2.5 h-2.5 rounded-full bg-red-500" />
-                              ⚠️ Warning: API Key Exhaustion Detected
-                            </p>
-                            {Object.entries(exhaustedKeys).map(([keyName, msg]) => (
-                              <div key={keyName} className="pl-3.5 border-l border-red-700/60 leading-normal">
-                                <span className="text-amber-400 font-bold tracking-wide uppercase">{keyName}</span>: {msg}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-
                         {visibleBoard.code ? (
                           <div className="space-y-1.5 font-mono select-text">
                             {(() => {
@@ -1877,6 +1191,7 @@ export default function App() {
                       <button
                         key={idx}
                         type="button"
+                        disabled={preparing || retrySeconds > 0}
                         onClick={() => {
                           triggerTeachSession(suggested.title);
                         }}
@@ -1949,7 +1264,7 @@ export default function App() {
                     {/* Submit Send Button */}
                     <button
                       type="submit"
-                      disabled={isLoading || !topicInput.trim()}
+                      disabled={isLoading || retrySeconds > 0 || !topicInput.trim()}
                       title="Send Lesson Prompt"
                       className="w-14 h-14 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl shadow-lg shadow-indigo-100 flex items-center justify-center transition shrink-0 cursor-pointer active:scale-95"
                     >
@@ -2008,13 +1323,15 @@ export default function App() {
                     Pause
                   </button>
 
-                  <button type="button" disabled={!isLectureActive && !isSpeaking}
+                  <button type="button" disabled={!preparing && !isLectureActive && !isSpeaking}
                     className="p-1 px-3 text-[10px] font-bold bg-slate-100 text-slate-700 border rounded-md disabled:opacity-50 flex items-center gap-1"
                     onClick={() => {
                       isInterruptedRef.current = true;
                       questionId.current++;
                       endListening();
                       interruptLesson();
+                      setPreparing(false);
+                      setIsLoading(false);
                       setOutcome("Stopped");
                       setIsLectureActive(false);
                       setIsPaused(false);

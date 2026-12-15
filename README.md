@@ -175,7 +175,9 @@ test -f .env || cp .env.example .env
 | Variable | Purpose |
 | :--- | :--- |
 | `OPENROUTER_API_KEY` | Required for generated lessons, questions and quizzes. |
-| `OPENROUTER_MODEL` | Optional. Defaults to `openrouter/free`. |
+| `OPENROUTER_MODEL` | For lessons, an empty value or openrouter/free selects Google Gemma 4 31B IT (free) first and the free router as fallback. A specific model ID pins lesson requests to that model. |
+
+Lessons use one structured response for the board, speech and notes. The server checks the steps and requests an AI review before playback. A lesson can use up to two generation attempts and one review, which count against the provider quota. A notice appears if review is unavailable for a multi-step lesson. Checks catch specific errors and cannot guarantee factual accuracy. The previous lesson stays available if generation fails.
 
 Keep your keys out of Git. Start the classroom with the following command.
 

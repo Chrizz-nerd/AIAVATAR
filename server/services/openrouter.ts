@@ -52,17 +52,28 @@ function buildPayload(
   return payload;
 }
 
+export type RequestOptions = { model?: string; signal?: AbortSignal };
+
+export class ProviderFailure extends Error {
+  constructor(readonly status: number, readonly retryAfter: number, readonly daily: boolean) {
+    super(daily ? "Daily quota reached" : "Provider returned " + status);
+  }
+}
+
 async function fetchOpenRouter(
   messages: any[],
   systemInstruction?: string,
   jsonMode: boolean = false,
-  stream: boolean = false
+  stream: boolean = false,
+  options: RequestOptions = {}
 ): Promise<globalThis.Response> {
-  const { apiKey, model } = getOpenRouterConfig();
+  const { apiKey, model: configured } = getOpenRouterConfig();
+  const model = options.model || configured;
 
   const send = (disableReasoning: boolean) =>
     fetch(OPENROUTER_URL, {
       method: "POST",
+      signal: options.signal,
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
@@ -80,13 +91,15 @@ async function fetchOpenRouter(
     if (errPreview.toLowerCase().includes("reasoning")) {
       response = await send(false);
     } else {
-      throw new Error(`OpenRouter API error (status ${response.status}): ${errPreview}`);
+      throw new ProviderFailure(400, 0, false);
     }
   }
 
   if (!response.ok) {
     const errText = await response.text();
-    throw new Error(`OpenRouter API error (status ${response.status}): ${errText}`);
+    const daily = response.status === 429 && /per.day|daily|free.model[s]?.day|requests.day/i.test(errText);
+    const delay = Number(response.headers.get("retry-after"));
+    throw new ProviderFailure(response.status, Number.isFinite(delay) ? Math.max(0, Math.ceil(delay)) : 0, daily);
   }
 
   return response;
@@ -106,9 +119,10 @@ function parseJsonResponse(content: string): any {
 export async function generateOpenRouterCompletion(
   messages: any[],
   systemInstruction?: string,
-  jsonMode: boolean = false
+  jsonMode: boolean = false,
+  options: RequestOptions = {}
 ): Promise<any> {
-  const response = await fetchOpenRouter(messages, systemInstruction, jsonMode, false);
+  const response = await fetchOpenRouter(messages, systemInstruction, jsonMode, false, options);
   const data = await response.json();
   if (data.choices?.[0]?.finish_reason === "length") throw new Error("Incomplete lesson response");
   const content = data.choices?.[0]?.message?.content;
