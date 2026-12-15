@@ -54,60 +54,38 @@ async function testPdf(){
 }
 testPdf().then(()=>console.log("Progressive board and multipage PDF structure passed"));
 
-const {pythagorasLesson, lessonGuidance, quadraticLesson, needsWalkthrough, readWalkthrough} = load("lessonDepth");
-for (const strict of [true,false]) {
-  const lesson = quadraticLesson("Derive Quadratic Formula",strict);
-  assert.equal(lesson.paragraphs.length,8);
-  for (let i=0;i<8;i++) {
-    const frame = boardAt(lesson.notes,lesson.code,lesson.cues,i,8,1);
-    assert.equal(frame.notes.length,i+1);
-    assert.equal(frame.code.split("\n").length,i+1);
-    assert.ok(lesson.paragraphs[i].length>100);
-  }
-  assert.match(lesson.paragraphs[7],/negative b plus or minus/);
-  assert.equal(needsWalkthrough("derive quadratic formula",lesson.code,lesson.paragraphs,lesson.cues),false);
+const {lessonGuidance, needsWalkthrough} = load("lessonDepth");
+for (const topic of [
+  "Rust", "what is rust language", "go with as u said", "why does that happen?",
+  "Explain photosynthesis", "Teach pythagoream theorem", "derive quadratic formula",
+  "solve 2x + 4 = 10", "write a python program to count vowels", "compare TCP and UDP",
+  "Causes of the French Revolution", "How can I improve this paragraph?", "short circuit evaluation",
+  "debug my code", "I still don't get the last line", "only explain the second step"
+]) {
+  assert.match(lessonGuidance(topic), /WHY/, topic);
+  assert.equal(needsWalkthrough(topic,"one line",["A summary."],[]), true, topic);
 }
-assert.equal(quadraticLesson("Briefly derive quadratic formula",false),undefined);
-const lines = "a\nb\nc\nd\ne";
-assert.equal(needsWalkthrough("Explain the proof",lines,["Summary"],[]),true);
-assert.equal(needsWalkthrough("Briefly explain the proof",lines,["Summary"],[]),false);
-const steps = [{speech:"Start here",lastLine:2},{speech:"Finish here",lastLine:5}];
-assert.deepEqual(readWalkthrough(steps,lines,2).cues,[{first:0,last:1,note:0},{first:2,last:4,note:1}]);
-assert.equal(readWalkthrough(steps.slice(0,1),lines,2),undefined);
-assert.equal(readWalkthrough(steps.slice().reverse(),lines,2),undefined);
-assert.equal(readWalkthrough(steps,lines+"\nf",2),undefined);
-console.log("Eight aligned derivation steps, brevity and incomplete coverage checks passed");
-
-for (const strict of [true,false]) {
-  for (const topic of ["teach me pythagorean theorem", "teach pythagoream theorem", "Explain Pythagoras' theorem."]) {
-    const lesson = pythagorasLesson(topic, strict);
-    assert.equal(lesson.paragraphs.length,7);
-    assert.match(lesson.code,/a\^2 \+ b\^2 = c\^2/);
-    assert.match(lesson.code,/4\(ab\/2\) = 2ab/);
-    assert.match(lesson.code,/sqrt\(25\) = 5 m/);
-    assert.match(lesson.code,/169 - 25 = 144/);
-    assert.match(lesson.paragraphs.join(" "),/positive root/);
-    assert.equal(needsWalkthrough(topic,lesson.code,lesson.paragraphs,lesson.cues),false);
-    let first = 0;
-    lesson.cues.forEach(({last,first:start},i) => {
-      assert.equal(start, first);
-      const visible = boardAt(lesson.notes,lesson.code,lesson.cues,i,7,1);
-      assert.equal(visible.notes.length,i+1);
-      assert.equal(visible.code.split("\n").length,last+1);
-      first = last+1;
-    });
-    assert.equal(first,lesson.code.split("\n").length);
-  }
+for (const topic of ["hello","thanks!", "Briefly explain the proof", "Pythagorean theorem formula only",
+  "Teach me Rust in two sentences", "just the answer", "Who invented the telephone?", "What is the capital of France?"]) {
+  assert.equal(lessonGuidance(topic),"",topic);
+  assert.equal(needsWalkthrough(topic,"",["short answer"],[]),false,topic);
 }
-for (const topic of ["Briefly explain Pythagorean theorem","Pythagorean theorem formula only","Teach me Pythagorean theorem in two sentences"]) {
-  assert.equal(pythagorasLesson(topic,false),undefined);
-  assert.equal(lessonGuidance(topic),"");
-  assert.equal(needsWalkthrough(topic,"a^2 + b^2 = c^2",["A summary"],[]),false);
+assert.equal(needsWalkthrough("fix this", "", ["Could you share the code and the exact error?"], []),false);
+const lesson = new LessonSequence();
+const work = ["2x + 4 = 10","2x = 6","x = 3\n2(3) + 4 = 10"];
+const explanation = [
+  "Our goal is to find the unknown number. The same value must appear on both sides of the equals sign.",
+  "Subtract four from both sides to undo the addition. This keeps the equation balanced and leaves twice our number equal to six.",
+  "Divide both sides by two to get three. Check by replacing the unknown with three. Twice three plus four gives ten."
+];
+work.forEach((line,i)=>{ lesson.addExample(line); lesson.narrate(explanation[i],"",i); });
+const board = work.join("\n");
+assert.equal(needsWalkthrough("solve the equation",board,lesson.paragraphs,lesson.cues),false);
+assert.equal(needsWalkthrough("solve the equation","x=3",lesson.paragraphs,lesson.cues),true);
+assert.equal(needsWalkthrough("solve the equation",board,Array(3).fill(explanation[0]),[]),true);
+for (let i=0;i<3;i++) {
+  const frame=boardAt(explanation,board,lesson.cues,i,3,1);
+  assert.equal(frame.notes.length,i+1);
+  assert.equal(frame.code,work.slice(0,i+1).join("\n"));
 }
-assert.equal(pythagorasLesson("Teach me Pythagorean theorem using 8 and 15",false),undefined);
-for (const topic of ["Teach me Python loops","Explain photosynthesis","Teach me Bayes theorem","Teach me Pythagorean theorem"]) {
-  assert.match(lessonGuidance(topic),/WHY/);
-  assert.equal(needsWalkthrough(topic,"one line",["Just a summary."],[]),true);
-}
-assert.equal(needsWalkthrough("Teach me Bayes theorem","P(A|B) = ...",["a ".repeat(40),"b ".repeat(40),"c ".repeat(40)],[]),true);
-console.log("Theorem proof, examples, progressive cues, broad lessons and short requests passed");
+console.log("Cross-subject lessons, follow-ups, brevity, missing work and step timing passed");

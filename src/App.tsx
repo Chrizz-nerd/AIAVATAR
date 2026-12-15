@@ -1,6 +1,6 @@
 import { memoryText, narration, nextLesson, continuationSteps } from "./lib/lessonLanguage";
 import { teachingStyle, getAdaptivePrompt, getAdaptiveStreamPrompt } from "../server/prompts/teacherPrompts";
-import { fullLesson, lessonGuidance, pythagorasLesson, quadraticLesson, needsWalkthrough, readWalkthrough } from "./lib/lessonDepth";
+import { lessonGuidance, needsWalkthrough } from "./lib/lessonDepth";
 import { lessonPdf } from "./lib/lessonPdf";
 import { boardAt } from "./lib/boardAt";
 import type { Bookmark } from "./hooks/useVoice";
@@ -594,7 +594,6 @@ export default function App() {
   const expandLesson = async (topic: string, code: string, notes: string[], speech: string, cues: (BoardCue | undefined)[], id: number) => {
     speech = narration(speech);
     const original = {speech, cues, notes, code};
-    const teaching = fullLesson(topic);
     const paragraphs = speech.split(/\n\n+/).filter(Boolean);
     if (!needsWalkthrough(topic, code, paragraphs, cues)) return original;
     try {
@@ -605,46 +604,35 @@ export default function App() {
           topic: "Continue the overview with a step-by-step explanation of the existing lesson. " +
             JSON.stringify({topic, notes, overview: speech, board: code.split("\n").map((line,i) => [i+1,line])}),
           systemPrompt: teachingStyle(selectedTeacher.name, selectedTeacher.id) +
-            (teaching ? lessonGuidance(topic) +
+            lessonGuidance(topic) +
               ' Continue the supplied explanation. Preserve its values. Add missing reasoning, worked steps and a check, without reintroducing the topic. ' +
               'Return JSON {"steps":[{"note":"key point","example":"new board lines","speech":"what to say"}]}. Include a worked example. Use an empty example for theory alone.'
-            : 'Return JSON {"steps":[{"lastLine":1,"speech":"..."}]}. Give at least two distinct spoken steps. ' +
-            'Do not repeat the overview. Cover all numbered board lines in order, one transformation at a time. ' +
-            'lastLine is the inclusive one-based ending line for each step. Finish at the final line. If no board, explain the reasoning in stages.')
         })
       });
       if (!response.ok) throw Error("Expansion unavailable");
       const steps = (await response.json()).steps;
-      if (teaching) {
-        const extra = continuationSteps(steps);
-        if (!extra) throw Error("Missing worked steps");
-        const sequence = new LessonSequence();
-        const allNotes = [...notes];
-        if (code) sequence.addExample(code);
-        paragraphs.forEach((paragraph, i) => {
-          sequence.narrate(paragraph, "", cues[i]?.note ?? Math.min(i,notes.length - 1));
-        });
-        // Keep the original timing when its cues already cover the board.
-        if (code && cues.some(c => c?.last === code.split("\n").length - 1)) {
-          paragraphs.forEach((_, i) => { sequence.cues[i] = cues[i]; });
-        }
-        for (const step of extra) {
-          if (speech.includes(step.speech)) continue;
-          if (step.example && !code.includes(step.example)) sequence.addExample(step.example);
-          allNotes.push(step.note);
-          sequence.narrate(step.speech, "", allNotes.length - 1);
-        }
-        if (allNotes.length === notes.length) throw Error("Repeated overview");
-        const allCode = sequence.examples.join("\n");
-        if (isValidSession(id) && needsWalkthrough(topic, allCode, sequence.paragraphs, sequence.cues)) incomplete.current = true;
-        return {speech:sequence.paragraphs.join("\n\n"), cues:sequence.cues, notes:allNotes, code:allCode};
+      const extra = continuationSteps(steps);
+      if (!extra) throw Error("Missing worked steps");
+      const sequence = new LessonSequence();
+      const allNotes = [...notes];
+      if (code) sequence.addExample(code);
+      paragraphs.forEach((paragraph, i) => {
+        sequence.narrate(paragraph, "", cues[i]?.note ?? Math.min(i,notes.length - 1));
+      });
+      // Keep the original timing when its cues already cover the board.
+      if (code && cues.some(c => c?.last === code.split("\n").length - 1)) {
+        paragraphs.forEach((_, i) => { sequence.cues[i] = cues[i]; });
       }
-      const expansion = readWalkthrough(steps, code, notes.length);
-      if (expansion && expansion.paragraphs.every(p => !speech.includes(p))) return {
-        code, notes,
-        speech: [...paragraphs, ...expansion.paragraphs.map(narration)].join("\n\n"),
-        cues: [...paragraphs.map(() => ({first:-1, last:-1, note:0})), ...expansion.cues]
-      };
+      for (const step of extra) {
+        if (speech.includes(step.speech)) continue;
+        if (step.example && !code.includes(step.example)) sequence.addExample(step.example);
+        allNotes.push(step.note);
+        sequence.narrate(step.speech, "", allNotes.length - 1);
+      }
+      if (allNotes.length === notes.length) throw Error("Repeated overview");
+      const allCode = sequence.examples.join("\n");
+      if (isValidSession(id) && needsWalkthrough(topic, allCode, sequence.paragraphs, sequence.cues)) incomplete.current = true;
+      return {speech:sequence.paragraphs.join("\n\n"), cues:sequence.cues, notes:allNotes, code:allCode};
     } catch (error) {
       console.warn("Keeping the original explanation", error);
     }
@@ -800,8 +788,8 @@ export default function App() {
           body: JSON.stringify({
             topic: follow.request, conversationHistory: history,
             systemPrompt: teachingStyle(selectedTeacher.name, selectedTeacher.id) +
-              'Return only JSON {"steps":[{"note":"concept","example":"board text","speech":"spoken explanation"}]}. ' +
-              'Give 2 to 4 distinct steps covering the accepted suggestion. Include a concrete example on the board in at least one step. ' +
+              lessonGuidance('Continue the lesson') + 'Return only JSON {"steps":[{"note":"concept","example":"board text","speech":"spoken explanation"}]}. ' +
+              'Give 3 to 5 distinct steps covering the accepted suggestion. Include a concrete example on the board in at least one step. ' +
               'Walk through the example and explain the actual output in speech. Use an empty example string for theory alone.'
           })
         });
@@ -816,37 +804,22 @@ export default function App() {
           if (example) lesson.addExample(example);
           lesson.narrate(speech, "", index);
         });
-        const speech = lesson.paragraphs.join("\n\n");
-        const code = lesson.examples.join("\n");
-        setBlackboardNotes(steps.map(step => step.note));
-        setBoardCode(code);
-        setBoardCues(lesson.cues);
-        setLectureParagraphs(lesson.paragraphs);
-        setLessonText(speech);
-        remember(follow.topic, speech, code);
+        const result = await expandLesson("Continue the accepted suggestion about " + follow.topic,
+          lesson.examples.join("\n"), steps.map(step => step.note), lesson.paragraphs.join("\n\n"), lesson.cues, currentSessionId);
+        if (!isValidSession(currentSessionId)) return;
+        const paragraphs = result.speech.split(/\n\n+/);
+        setBlackboardNotes(result.notes);
+        setBoardCode(result.code);
+        setBoardCues(result.cues);
+        setLectureParagraphs(paragraphs);
+        setLessonText(result.speech);
+        remember(follow.topic, result.speech, result.code);
         setIsLoading(false);
         isInterruptedRef.current = false;
         setIsLectureActive(true);
-        playParagraphSequence(lesson.paragraphs, 0, selectedTeacher);
+        playParagraphSequence(paragraphs, 0, selectedTeacher);
         return;
       }
-    }
-
-    const strict = selectedTeacher.id === "charles";
-    const guided = pythagorasLesson(topicToTeach, strict) ?? quadraticLesson(topicToTeach, strict);
-    if (guided) {
-      const speech = guided.paragraphs.join("\n\n");
-      setBlackboardNotes(guided.notes);
-      setBoardCode(guided.code);
-      setBoardCues(guided.cues);
-      setLessonText(speech);
-      setLectureParagraphs(guided.paragraphs);
-      setIsLoading(false);
-      isInterruptedRef.current = false;
-      setIsLectureActive(true);
-      remember(topicToTeach, speech, guided.code);
-      playParagraphSequence(guided.paragraphs, 0, selectedTeacher);
-      return;
     }
 
     const sequence = new LessonSequence();
