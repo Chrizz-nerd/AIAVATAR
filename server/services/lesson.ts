@@ -86,12 +86,12 @@ const shape = 'Output one valid JSON object {"steps":[{"note":"student-facing fa
 type Delivery = {signal?: AbortSignal; onStep?: (step: Steps[number]) => void};
 
 async function readLesson(topic: string, messages: Message[], prompt: string, signal: AbortSignal,
-  publish: NonNullable<Delivery["onStep"]>) {
+  publish: NonNullable<Delivery["onStep"]>, model?: string) {
   let text = "";
   let sent = 0;
   // Try closing the steps array only at object boundaries. JSON.parse handles
   // braces inside strings, escaped code and tokens split across chunks.
-  for await (const chunk of generateOpenRouterStream(messages, prompt, true, {signal})) {
+  for await (const chunk of generateOpenRouterStream(messages, prompt, true, {signal, model})) {
     const start = text.length;
     text += chunk;
     for (let i = start; i < text.length; i++) {
@@ -119,22 +119,23 @@ export async function makeLesson(topic:string, teacher:string, messages:Message[
   const deadline = Date.now()+85000;
   let failure: unknown;
   let repair = "";
+  let model: string | undefined;
   let draft: Steps | undefined;
   const timeoutSignal = (ms: number) => {
     const timer = AbortSignal.timeout(Math.max(1, Math.min(ms, deadline - Date.now())));
     return delivery.signal ? AbortSignal.any([timer, delivery.signal]) : timer;
   };
   const ask = (prompt:string, input:Message[], timeout:number) =>
-    generateOpenRouterCompletion(input,prompt,true,{signal:timeoutSignal(timeout)});
+    generateOpenRouterCompletion(input,prompt,true,{model,signal:timeoutSignal(timeout)});
   for (let attempt=0; attempt<2 && Date.now()<deadline; attempt++) {
     try {
       delivery.signal?.throwIfAborted();
-      const stream = attempt === 0 && process.env.LESSON_AI_REVIEW !== "true" && delivery.onStep;
+      const stream = (attempt === 0 || !!model) && process.env.LESSON_AI_REVIEW !== "true" && delivery.onStep;
       const opening = detailed
         ? "\nFor step one give the key idea immediately in ONE short sentence (about 12-18 words), with a brief note and at most one board line. Put detailed examples and code in later steps."
         : "";
       const raw = stream
-        ? await readLesson(topic, messages, guide + opening, timeoutSignal(32000), stream)
+        ? await readLesson(topic, messages, guide + opening, timeoutSignal(32000), stream, model)
         : await ask(guide+repair,messages,32000);
       draft = validateLesson(topic,raw?.steps,detailed);
       break;
@@ -143,6 +144,12 @@ export async function makeLesson(topic:string, teacher:string, messages:Message[
       failure = error;
       if (error instanceof ProviderFailure) {
         if (error.daily || [401,402,403].includes(error.status) || error.retryAfter || error.status===429) throw error;
+        // An HTTP rejection happens before a single step has been emitted.
+        // Use the existing retry budget and keep streaming on the free route.
+        if (attempt === 0 && ([400,404,410].includes(error.status) || error.status >= 500)) {
+          console.warn("Lesson provider HTTP", error.status, "retrying with free routing");
+          model = "openrouter/free";
+        }
       }
       if (error instanceof LessonRejected) repair = "\nPrevious attempt failed. " + error.message;
     }

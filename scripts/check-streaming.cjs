@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 require("tsx/cjs");
 process.env.OPENROUTER_API_KEY = "mock-only";
 process.env.LESSON_AI_REVIEW = "false";
+process.env.OPENROUTER_MODEL = "meta/muse-ember-1.1:free";
 const {teachRouter} = require("../server/routes/teach.ts");
 const {lessonEvents} = require("../src/lib/lessonEvents.ts");
 const handle = teachRouter.stack.find(r=>r.route?.path==="/lesson").route.stack[0].handle;
@@ -41,6 +42,23 @@ async function run() {
   assert.equal((await events.next()).done,true);
   assert.equal(calls,1);
   await assert.rejects(lessonEvents(new Response("",{headers:{"Content-Type":mime}})).next(),/ended early/);
+  const models=[];
+  global.fetch=async (_,options)=>{
+    const payload=JSON.parse(options.body);
+    assert.equal(payload.stream,true);
+    models.push(payload.model);
+    if(models.length===1) return new Response("No endpoints",{status:404});
+    return new Response(new ReadableStream({start(c){
+      c.enqueue(token(JSON.stringify({steps})));
+      c.enqueue(encode("data: [DONE]\n\n"));
+      c.close();
+    }}));
+  };
+  const sent=[];
+  await handle(req,{on(){},setHeader(){},write(line){sent.push(JSON.parse(line));},end(){}});
+  assert.deepEqual(models,["meta/muse-ember-1.1:free","openrouter/free"]);
+  assert.deepEqual(sent.map(e=>e.step).filter(Boolean),steps);
+  assert.deepEqual(sent.at(-1),{done:true,steps});
   let disconnect;
   let cancelled = false;
   global.fetch = async (_,opts) => new Response(new ReadableStream({
