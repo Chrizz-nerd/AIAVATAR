@@ -16,7 +16,9 @@ import {
   Mic,
   MicOff,
   Award,
-  Download
+  Download,
+  Github,
+  ArrowUpRight
 } from "lucide-react";
 import { TEACHERS, SUGGESTED_TOPICS } from "./data/teachers";
 import Avatar from "./components/Avatar";
@@ -1415,10 +1417,21 @@ export default function App() {
       </main>
 
       {/* 3. FOOTER */}
-      <footer className="h-12 border-t border-slate-200 bg-white px-8 flex items-center justify-between shrink-0 select-none z-10 text-[10px] text-slate-400 font-mono">
+      <footer className="min-h-12 border-t border-slate-200 bg-white px-4 sm:px-8 flex items-center justify-between gap-3 shrink-0 select-none z-10 text-[10px] text-slate-400 font-mono">
         <div>
           &copy; {new Date().getFullYear()} PersonaLearn AI Classroom
         </div>
+        <a
+          href="https://github.com/Chrizz-nerd/AIAVATAR"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="PersonaLearn on GitHub (opens in a new tab)"
+          className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-md font-sans text-xs font-medium text-slate-600 transition-colors hover:text-indigo-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+        >
+          <Github size={16} aria-hidden="true" />
+          GitHub
+          <ArrowUpRight size={14} aria-hidden="true" />
+        </a>
       </footer>
     </div>
   );
