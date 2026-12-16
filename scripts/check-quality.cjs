@@ -63,7 +63,7 @@ const server=app.listen(0,"127.0.0.1",async()=>{
     assert.equal(lesson.reviewed,true);
     assert.equal(lesson.steps.length,3);
     assert.match(calls[0].messages[0].content,teacher==="sophia"?/Sophia/:/Charles/);
-    for (const call of calls) assert.equal(call.model,"meta/muse-ember-1.1:free");
+    for (const call of calls) assert.equal(call.model,"nvidia/nemotron-3.5-lightning:free");
     assert.match(calls[1].messages[0].content,/Previous attempt/);
     assert.equal(calls.length,3);
   }

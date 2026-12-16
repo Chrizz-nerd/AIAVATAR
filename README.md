@@ -175,7 +175,7 @@ test -f .env || cp .env.example .env
 | Variable | Purpose |
 | :--- | :--- |
 | `OPENROUTER_API_KEY` | Required for generated lessons, questions and quizzes. |
-| `OPENROUTER_MODEL` | An empty value or the legacy `openrouter/free` setting selects `meta/muse-ember-1.1:free` for lessons, retries, reviews, quizzes and questions. A specific model ID overrides this default. |
+| `OPENROUTER_MODEL` | An empty value, `openrouter/free` or the unavailable `meta/muse-ember-1.1:free` selects `nvidia/nemotron-3.5-lightning:free`. Other specific IDs override the default. A lesson can retry once using free routing if the model endpoint fails. Authentication and quota errors stop immediately. |
 
 Lessons use one structured response for the board, speech and notes. The server checks the steps and requests an AI review before playback. A lesson can use up to two generation attempts and one review, which count against the provider quota. A notice appears if review is unavailable for a multi-step lesson. Checks catch specific errors and cannot guarantee factual accuracy. The previous lesson stays available if generation fails.
 

@@ -83,6 +83,13 @@ export function validateLesson(topic: string, value: unknown, detailed: boolean)
 const shape = 'Output one valid JSON object {"steps":[{"note":"student-facing fact","example":"plain board text or empty string","speech":"what the teacher says"}]}. Each step has its own note and natural spoken explanation. Keep symbols on the board. Do not include drafting, generic directions, hidden reasoning, Markdown fences or unrelated examples.';
 
 
+const lessonShape = 'Return one JSON object with at least 3 separate step objects, unless asking an essential clarifying question. ' +
+  'Use this structure and replace the descriptions with actual lesson content: ' +
+  '{"steps":[{"note":"key fact","example":"initial situation","speech":"short direct answer"},' +
+  '{"note":"how it works","example":"worked example","speech":"explain the reasoning"},' +
+  '{"note":"result","example":"check","speech":"explain and verify the result"}]}. ' +
+  'Add intermediate steps as needed. Include at least 45 spoken words overall. No Markdown fences, directions or drafting.';
+
 type Delivery = {signal?: AbortSignal; onStep?: (step: Steps[number]) => void};
 
 async function readLesson(topic: string, messages: Message[], prompt: string, signal: AbortSignal,
@@ -115,7 +122,7 @@ export async function makeLesson(topic:string, teacher:string, messages:Message[
   const facts = checks.filter(([scope])=>scope.test(topic)).map(([, ,fact])=>fact).join("\n");
   const guide = teachingStyle(name,teacher) + lessonGuidance(follow ? "Continue the lesson" : learningTopic) +
     "\nCheck every factual claim and computation. Correct all three fields together. For a correction show the corrected version on the board. " +
-    "For ordinary lessons aim for three focused steps of 25-40 spoken words each. Expand for complex work or when requested. When teaching within a word budget, keep the key steps and check within that budget. " + facts + "\n" + shape;
+    "For ordinary lessons aim for three focused steps of 25-40 spoken words each. Expand for complex work or when requested. When teaching within a word budget, keep the key steps and check within that budget. " + facts + "\n" + (detailed ? lessonShape : shape);
   const deadline = Date.now()+85000;
   let failure: unknown;
   let repair = "";

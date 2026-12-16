@@ -17,6 +17,8 @@ async function run() {
   let provider, client, calls=0;
   global.fetch = async (_,opts) => {
     calls++;
+    assert.equal(JSON.parse(opts.body).model,"nvidia/nemotron-3.5-lightning:free");
+    assert.match(JSON.parse(opts.body).messages[0].content,/at least 3 separate/);
     assert.equal(JSON.parse(opts.body).stream,true);
     return new Response(new ReadableStream({start(c){provider=c;}}));
   };
@@ -56,7 +58,7 @@ async function run() {
   };
   const sent=[];
   await handle(req,{on(){},setHeader(){},write(line){sent.push(JSON.parse(line));},end(){}});
-  assert.deepEqual(models,["meta/muse-ember-1.1:free","openrouter/free"]);
+  assert.deepEqual(models,["nvidia/nemotron-3.5-lightning:free","openrouter/free"]);
   assert.deepEqual(sent.map(e=>e.step).filter(Boolean),steps);
   assert.deepEqual(sent.at(-1),{done:true,steps});
   let disconnect;

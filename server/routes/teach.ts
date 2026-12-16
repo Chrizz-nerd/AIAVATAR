@@ -254,7 +254,7 @@ teachRouter.post("/lesson", async (req: Request, res: Response) => {
     return res.end();
   } catch (error) {
     if (controller.signal.aborted) return;
-    console.warn("Lesson failed", error instanceof ProviderFailure ? error.status : error instanceof Error ? error.name : "unknown");
+    console.warn("Lesson failed", error instanceof ProviderFailure ? error.status : error instanceof LessonRejected ? "consistency check" : error instanceof Error ? error.name : "unknown");
     if (res.headersSent) {
       const limit = error instanceof ProviderFailure && error.status === 429 ? error : undefined;
       send({failed:true, daily:limit?.daily, retryAfter:limit?.retryAfter});

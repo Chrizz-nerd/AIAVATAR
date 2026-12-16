@@ -18,7 +18,9 @@ function getOpenRouterConfig() {
     throw new Error("OPENROUTER_API_KEY is not set or invalid.");
   }
   const selected = process.env.OPENROUTER_MODEL?.trim();
-  const model = !selected || selected === "openrouter/free" ? "meta/muse-ember-1.1:free" : selected;
+  // The old Muse Ember free endpoint now returns 404, including for existing deployments.
+  const model = !selected || selected === "openrouter/free" || selected === "meta/muse-ember-1.1:free"
+    ? "nvidia/nemotron-3.5-lightning:free" : selected;
   return { apiKey, model };
 }
 
