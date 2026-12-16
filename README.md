@@ -6,6 +6,12 @@
 
 Watch the board fill in as your teacher speaks. Ask about a step you missed, then pick up where you left off.
 
+[**Watch the classroom demo (0:50)**](docs/classroom-demo.mp4) · [**Download MP4**](https://github.com/Chrizz-nerd/AIAVATAR/raw/refs/heads/main/docs/classroom-demo.mp4) · [**Open the live classroom**](https://aiavatar-neon.vercel.app/)
+
+[![Sophia explains Rust borrowing with notes and highlighted code on the classroom board](docs/classroom-demo.jpg)](docs/classroom-demo.mp4)
+
+*Sophia explains why a Rust string is still usable after a function borrows it. Recorded in an earlier version of the classroom.*
+
 [**Try a lesson**](#try-a-lesson)　·　[**Meet the teachers**](#meet-the-teachers)　·　[**Run locally**](#run-locally)　·　[**Explore the code**](#explore-the-code)
 
 </div>
