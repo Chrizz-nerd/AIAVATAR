@@ -6,7 +6,7 @@
 
 Watch the board fill in as your teacher speaks. Ask about a step you missed, then pick up where you left off.
 
-[**Watch the classroom demo (0:50)**](docs/classroom-demo.mp4) · [**Download MP4**](https://github.com/Chrizz-nerd/AIAVATAR/raw/refs/heads/main/docs/classroom-demo.mp4) · [**Open the live classroom**](https://aiavatar-neon.vercel.app/)
+[**Watch the classroom demo (0:50)**](docs/classroom-demo.mp4) · [**Download MP4**](https://github.com/Chrizz-nerd/AIAVATAR/raw/refs/heads/main/docs/classroom-demo.mp4)
 
 [![Sophia explains Rust borrowing with notes and highlighted code on the classroom board](docs/classroom-demo.jpg)](docs/classroom-demo.mp4)
 
